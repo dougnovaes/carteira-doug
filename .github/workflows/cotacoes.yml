@@ -1,0 +1,36 @@
+# Atualiza as cotações da versão de celular (arquivo cifrado data/cotacoes.enc).
+# Durante o pregão (10h–18h de Brasília, dias úteis), a cada hora; e uma vez à noite para Tesouro e fundos.
+name: Cotações
+on:
+  schedule:
+    - cron: '7 13-21 * * 1-5'
+    - cron: '41 23 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: cotacoes
+  cancel-in-progress: false
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Buscar cotações
+        env:
+          CARTEIRA_SENHA: ${{ secrets.CARTEIRA_SENHA }}
+        run: node tools/cotacoes.mjs
+      - name: Gravar
+        run: |
+          if [ -n "$(git status --porcelain data/cotacoes.enc)" ]; then
+            git config user.name "carteira-bot"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/cotacoes.enc
+            git commit -m "Cotações $(TZ=America/Sao_Paulo date '+%d/%m/%Y %H:%M')"
+            git pull --rebase --autostash
+            git push
+          fi

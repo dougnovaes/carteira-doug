@@ -1,0 +1,600 @@
+// Motor de cálculo da carteira: posições, preço médio, resultados, séries mensais, proventos e IR.
+(function (root) {
+  'use strict';
+  const E = {};
+
+  E.CATS = {
+    acao: 'Ações', fii: 'FIIs', etf: 'ETF', bdr: 'BDRs', tesouro: 'Tesouro', fundo: 'Fundos Invest.',
+    rendafixa: 'Renda fixa', cripto: 'Criptomoedas', stock: 'Stocks', reit: 'REITs',
+  };
+  E.CAT_ORDER = ['acao', 'fii', 'tesouro', 'etf', 'bdr', 'fundo', 'rendafixa', 'stock', 'reit', 'cripto'];
+  E.TYPES = {
+    C: 'Compra', V: 'Venda', BON: 'Bonificação', DESD: 'Desdobramento', GRUP: 'Grupamento',
+    CONV_S: 'Conversão (S)', CONV_E: 'Conversão (E)', SUB: 'Subscrição', AMORT: 'Amortização', TRANSF: 'Transferência de custódia',
+  };
+  E.PTYPES = { DIV: 'Dividendo', JCP: 'JCP', REND: 'Rendimento', AMORT: 'Amortização', REND_TRIB: 'Rend. Tributado', ALUGUEL: 'Aluguel (BTC)' };
+  // ETFs de renda fixa: IR retido na fonte, fora do DARF mensal
+  E.ETF_RF = new Set(['LFTS11', 'IMAB11', 'IRFM11', 'FIXA11', 'B5P211', 'IB5M11', 'LFTB11', 'NTNS11', 'B5MB11', 'IMBB11', 'SPXB11', 'DEBB11']);
+
+  const r2 = (x) => Math.round((x + Number.EPSILON) * 100) / 100;
+  E.r2 = r2;
+  const TYPE_ORDER = { CONV_S: 0, DESD: 1, GRUP: 1, C: 2, SUB: 2, BON: 3, CONV_E: 4, AMORT: 5, V: 6, TRANSF: 7 };
+
+  E.sortTx = (txs) => txs.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (TYPE_ORDER[a.type] ?? 9) - (TYPE_ORDER[b.type] ?? 9)));
+
+  E.monthKey = (d) => d.slice(0, 7);
+  E.addMonths = (ym, n) => {
+    let [y, m] = ym.split('-').map(Number);
+    m += n; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; }
+    return `${y}-${String(m).padStart(2, '0')}`;
+  };
+  E.monthEnd = (ym) => {
+    const [y, m] = ym.split('-').map(Number);
+    const d = new Date(Date.UTC(y, m, 0));
+    return d.toISOString().slice(0, 10);
+  };
+  E.today = () => new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10);
+  E.isoAdd = (iso, days) => new Date(Date.parse(iso) + days * 86400000).toISOString().slice(0, 10);
+
+  // Processa as transações e devolve posições e vendas realizadas.
+  // opts: { until: 'AAAA-MM-DD', broker: 'XP' | null, assets }
+  E.positions = function (txs, opts = {}) {
+    const pos = {};
+    const sales = [];
+    const convPend = {}; // custo que saiu numa conversão (CONV_S), à espera da entrada (CONV_E) da mesma data
+    const get = (code) => (pos[code] ||= { code, q: 0, cost: 0, realized: 0, first: null, last: null, brokers: {}, bought: 0, sold: 0, bonus: 0 });
+    for (const t of E.sortTx(txs)) {
+      if (opts.until && t.date > opts.until) break;
+      if (opts.broker && t.broker !== opts.broker && t.to !== opts.broker) continue;
+      if (opts.broker && t.type === 'TRANSF') {
+        // visão por corretora: transferência funciona como saída/entrada ao custo médio
+        const p0 = get(t.code);
+        if (t.broker === opts.broker) { const pm = p0.q > 1e-9 ? p0.cost / p0.q : 0; p0.q -= t.q; p0.cost -= pm * t.q; p0.brokers[t.broker] = (p0.brokers[t.broker] || 0) - t.q; t._pm = pm; }
+        else { const pm = t._pm != null ? t._pm : (t.pm || 0); p0.q += t.q; p0.cost += pm * t.q; p0.brokers[t.to] = (p0.brokers[t.to] || 0) + t.q; }
+        if (Math.abs(p0.q) < 1e-6) { p0.q = 0; p0.cost = 0; }
+        continue;
+      }
+      const p = get(t.code);
+      p.first ||= t.date; p.last = t.date;
+      const q = Number(t.q) || 0;
+      const v = Number(t.v) || 0;
+      const fees = Number(t.fees) || 0;
+      const b = (p.brokers[t.broker] ||= 0);
+      switch (t.type) {
+        case 'C': case 'SUB': {
+          // recompra de venda a descoberto: o ganho é apurado na data da recompra (regra da Receita)
+          let qq = q, vv = v + fees;
+          if (p.q < -1e-9) {
+            const qc = Math.min(qq, -p.q), pv = p.cost / p.q; // preço médio de venda do descoberto (p.cost < 0)
+            const cust = vv * (qc / qq), rec = pv * qc;
+            sales.push({ id: t.id, date: t.date, code: t.code, broker: t.broker, q: qc, v: rec, fees: 0, irrf: 0, cost: cust, gain: rec - cust, pm: cust / qc, short: true });
+            p.realized += rec - cust; p.q += qc; p.cost += rec; p.brokers[t.broker] = b + qc;
+            qq -= qc; vv -= cust; if (qq < 1e-9) break;
+          }
+          p.q += qq; p.cost += vv; p.bought += vv; p.brokers[t.broker] = (p.brokers[t.broker] || 0) + qq; break;
+        }
+        case 'BON':
+          p.q += q; p.cost += v; p.bonus += v; p.brokers[t.broker] = b + q; break;
+        case 'DESD': case 'GRUP': {
+          // q = fator (ex.: 2 para desdobramento 1:2, 0.1 para grupamento 10:1)
+          const f = q || 1; p.q *= f;
+          for (const k in p.brokers) p.brokers[k] *= f;
+          break;
+        }
+        case 'CONV_S': {
+          const share = p.q > 0 ? Math.min(1, q / p.q) : 1;
+          const costOut = p.cost * share;
+          p.q -= q; p.cost -= costOut; p.brokers[t.broker] = b - q;
+          t._convCost = costOut; (convPend[t.date] ||= []).push(costOut); break;
+        }
+        case 'CONV_E': {
+          // incorporação/conversão: o custo de aquisição passa inteiro para o ativo recebido (critério da Receita);
+          // o valor informado no lançamento só é usado quando não há a saída correspondente na mesma data
+          const pend = convPend[t.date];
+          const c = pend && pend.length ? pend.shift() : v;
+          p.q += q; p.cost += c; p.brokers[t.broker] = b + q; break;
+        }
+        case 'AMORT':
+          p.cost = Math.max(0, p.cost - v); break;
+        case 'TRANSF':
+          // muda apenas a custódia (corretora); quantidade total e custo não se alteram
+          p.brokers[t.broker] = b - q; p.brokers[t.to] = (p.brokers[t.to] || 0) + q; break;
+        case 'V': {
+          // come-cotas: IR do fundo pago em cotas — reduz quantidade e custo, não é venda
+          if (/^Come-cotas/.test(t.origin || '')) { const sh = p.q > 1e-9 ? Math.min(1, q / p.q) : 0; p.cost -= p.cost * sh; p.q -= q; p.brokers[t.broker] = b - q; break; }
+          const pm = p.q > 1e-9 ? p.cost / p.q : 0;
+          const qL = Math.max(0, Math.min(q, p.q)), qS = q - qL; // parte coberta pela posição; o resto é venda a descoberto
+          const vL = q ? v * qL / q : 0, fL = q ? fees * qL / q : 0;
+          if (qL > 1e-9) {
+            const costOut = pm * qL, gain = vL - fL - costOut;
+            p.q -= qL; p.cost -= costOut; p.realized += gain;
+            sales.push({ id: t.id, date: t.date, code: t.code, broker: t.broker, q: qL, v: vL, fees: fL, irrf: Number(t.irrf) || 0, cost: costOut, gain, pm });
+          }
+          if (qS > 1e-9) { p.q -= qS; p.cost -= (v - fees) * qS / q; } // descoberto: custo negativo guarda o valor recebido
+          p.sold += v; p.brokers[t.broker] = b - q;
+          break;
+        }
+      }
+      if (Math.abs(p.q) < 1e-6) { p.q = 0; p.cost = 0; }
+    }
+    for (const k in pos) {
+      const p = pos[k];
+      p.pm = p.q > 1e-9 ? p.cost / p.q : 0;
+      for (const b in p.brokers) if (Math.abs(p.brokers[b]) < 1e-6) delete p.brokers[b];
+    }
+    return { pos, sales };
+  };
+
+  // Marca vendas de day trade: compra e venda do mesmo ativo, no mesmo dia e corretora.
+  E.dayTrades = function (txs) {
+    const g = {};
+    for (const t of txs) {
+      if (t.type !== 'C' && t.type !== 'V') continue;
+      const k = `${t.date}|${t.code}|${t.broker}`;
+      (g[k] ||= { C: [], V: [] })[t.type].push(t);
+    }
+    const out = {};
+    for (const k in g) {
+      const { C, V } = g[k];
+      if (!C.length || !V.length) continue;
+      const qc = C.reduce((s, t) => s + t.q, 0), qv = V.reduce((s, t) => s + t.q, 0);
+      const qd = Math.min(qc, qv);
+      const vc = C.reduce((s, t) => s + t.v + (t.fees || 0), 0), vv = V.reduce((s, t) => s + t.v - (t.fees || 0), 0);
+      out[k] = { qd, gain: qd * (vv / qv - vc / qc), vendas: qd * (vv / qv), share: qd / qv };
+    }
+    return out;
+  };
+
+  // Preço do ativo numa data: histórico > interpolação entre preços conhecidos > último preço.
+  E.priceAt = function (code, date, ctx) {
+    const h = ctx.history[code];
+    if (h && h.length) {
+      // busca binária pelo último ponto <= date
+      let lo = 0, hi = h.length - 1, ans = -1;
+      while (lo <= hi) { const mid = (lo + hi) >> 1; if (h[mid][0] <= date) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+      if (ans >= 0 && daysBetween(h[ans][0], date) <= 45) return h[ans][1] * (ctx.unadjust ? ctx.unadjust(code, date) : 1);
+    }
+    const pts = ctx.knownPoints[code];
+    if (!pts || !pts.length) return null;
+    if (date <= pts[0][0]) return pts[0][1];
+    for (let i = 1; i < pts.length; i++) {
+      if (date <= pts[i][0]) {
+        const [d0, p0] = pts[i - 1], [d1, p1] = pts[i];
+        const f = daysBetween(d0, date) / Math.max(1, daysBetween(d0, d1));
+        return p0 > 0 && p1 > 0 ? p0 * Math.pow(p1 / p0, f) : p0 + (p1 - p0) * f;
+      }
+    }
+    return pts[pts.length - 1][1];
+  };
+  function daysBetween(a, b) { return (Date.parse(b) - Date.parse(a)) / 86400000; }
+  E.daysBetween = daysBetween;
+
+  // Pontos conhecidos: preços das transações + cotação atual (usado quando não há histórico).
+  E.knownPoints = function (txs, quotes) {
+    const pts = {};
+    for (const t of txs) {
+      if (!(t.type === 'C' || t.type === 'V' || t.type === 'SUB') || !(t.p > 0)) continue;
+      (pts[t.code] ||= []).push([t.date, t.p]);
+    }
+    // descarta preços de negócio absurdos para o ativo (ex.: venda de direito de subscrição a R$ 0,30 lançada no
+    // FII de R$ 100): mais de 5× abaixo ou acima da mediana dos negócios do mesmo código
+    for (const c in pts) {
+      const v = pts[c].map((x) => x[1]).sort((a, b) => a - b); const med = v[v.length >> 1];
+      if (v.length >= 3) pts[c] = pts[c].filter(([, p]) => p > med / 5 && p < med * 5);
+    }
+    for (const c in quotes) if (quotes[c] && quotes[c].price > 0) (pts[c] ||= []).push([quotes[c].date || E.today(), quotes[c].price]);
+    for (const c in pts) {
+      pts[c].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+      // um ponto por dia (média)
+      const m = new Map();
+      for (const [d, p] of pts[c]) { const x = m.get(d) || [0, 0]; m.set(d, [x[0] + p, x[1] + 1]); }
+      pts[c] = [...m.entries()].map(([d, [s, n]]) => [d, s / n]);
+    }
+    return pts;
+  };
+
+  // Saneamento do histórico do Yahoo. O Yahoo às vezes traz cotações de B3 em escala errada (desdobramentos e
+  // grupamentos aplicados duas vezes, ou não aplicados, e saltos de 10× ou 100× em alguns meses). As quantidades
+  // vindas do StatusInvest já estão ajustadas por esses eventos, então o histórico precisa concordar com os preços
+  // efetivamente pagos (transações) e com a cotação atual. Cada ponto é comparado com a interpolação entre esses
+  // preços conhecidos: escala geral errada é corrigida por um fator único; pontos isolados fora da faixa plausível
+  // são trocados pela interpolação.
+  E.cleanHistory = function (code, hist, pts) {
+    const info = { code, scale: 1, replaced: 0, points: hist ? hist.length : 0 };
+    if (!hist || !hist.length || !pts || !pts.length) return { hist, info };
+    const interp = (d) => {
+      if (d <= pts[0][0]) return pts[0][1];
+      for (let i = 1; i < pts.length; i++) if (d <= pts[i][0]) {
+        const [d0, p0] = pts[i - 1], [d1, p1] = pts[i];
+        const f = daysBetween(d0, d) / Math.max(1, daysBetween(d0, d1));
+        return p0 > 0 && p1 > 0 ? p0 * Math.pow(p1 / p0, f) : p0 + (p1 - p0) * f;
+      }
+      return pts[pts.length - 1][1];
+    };
+    const near = (d) => pts.reduce((m, [x]) => Math.min(m, Math.abs(daysBetween(x, d))), Infinity);
+    // fator de escala: mediana de (histórico ÷ preço conhecido) nos meses com negócio ou cotação
+    const ratios = [];
+    for (const [d, p] of hist) if (p > 0 && near(d) <= 31) { const r = p / interp(d); if (r > 0 && isFinite(r)) ratios.push(r); }
+    ratios.sort((a, b) => a - b);
+    if (ratios.length) {
+      const med = ratios[ratios.length >> 1];
+      if (med > 1.3 || med < 0.77) info.scale = 1 / med;
+    }
+    const out = hist.map(([d, p]) => {
+      let x = p * info.scale;
+      const ref = interp(d); const r = x / ref; const dist = near(d);
+      // perto de um preço conhecido a tolerância é menor; longe, aceita oscilações maiores do mercado
+      const lim = dist <= 45 ? 1.8 : dist <= 400 ? 3 : 5;
+      if (!(r > 0) || r > lim || r < 1 / lim) { x = ref; info.replaced++; }
+      return [d, x];
+    });
+    return { hist: out, info };
+  };
+
+  // Série mensal de patrimônio, aportes, proventos e rentabilidade (Dietz modificado, encadeado).
+  E.monthlySeries = function (state, opts = {}) {
+    const txs = opts.broker ? state.transactions.filter((t) => t.broker === opts.broker) : state.transactions;
+    if (!txs.length) return [];
+    const kp = E.knownPoints(state.transactions, state.quotes || {});
+    // históricos do Yahoo vêm ajustados por desdobramentos; volta ao preço da época quando há evento lançado depois
+    const splitEv = {};
+    for (const t of state.transactions) if (t.type === 'DESD' || t.type === 'GRUP') (splitEv[t.code] ||= []).push([t.date, t.q || 1]);
+    const unadj = (code, date) => { let f = 1; for (const [d, q] of splitEv[code] || []) if (d > date) f *= q; return f; };
+    const hist = {}; const diag = [];
+    // usa o histórico diário quando existe (mais preciso); senão o mensal
+    const srcHist = Object.assign({}, state.history || {}, state.historyD || {});
+    for (const c in srcHist) {
+      const raw = (srcHist[c] || []).map(([d, p]) => [d, p * unadj(c, d)]);
+      const r = E.cleanHistory(c, raw, kp[c]);
+      hist[c] = r.hist;
+      if (r.info.scale !== 1 || r.info.replaced) diag.push(r.info);
+    }
+    const ctx = { history: hist, knownPoints: kp };
+    const sorted = E.sortTx(txs);
+    const start = E.monthKey(sorted[0].date);
+    const end = E.monthKey(opts.until || E.today());
+    const provByMonth = {};
+    for (const p of state.proventos) {
+      if (p.status !== 'pago') continue;
+      if (opts.broker && p.broker !== opts.broker) continue;
+      const m = E.monthKey(p.pag); provByMonth[m] = (provByMonth[m] || 0) + p.liq;
+    }
+    const rfByMonth = {};
+    const out = [];
+    let i = 0;
+    const pos = {};
+    const cost = {};
+    let prevValue = 0, acc = 1;
+    for (let ym = start; ym <= end; ym = E.addMonths(ym, 1)) {
+      const me = ym === end && !opts.until ? E.today() : E.monthEnd(ym);
+      let flow = 0, buys = 0, sells = 0;
+      while (i < sorted.length && sorted[i].date <= me) {
+        const t = sorted[i++];
+        const s = { C: 1, SUB: 1, BON: 1, CONV_E: 1, V: -1, CONV_S: -1 }[t.type] || 0;
+        if (t.type === 'DESD' || t.type === 'GRUP') { pos[t.code] = (pos[t.code] || 0) * (t.q || 1); continue; }
+        // custo das posições abertas (preço médio): compras somam, vendas tiram a parte proporcional
+        const q0 = pos[t.code] || 0;
+        if (s > 0) cost[t.code] = (cost[t.code] || 0) + (t.v || 0) + (t.type === 'C' || t.type === 'SUB' ? t.fees || 0 : 0);
+        else if (s < 0 && q0 > 1e-9) cost[t.code] = (cost[t.code] || 0) * Math.max(0, 1 - t.q / q0);
+        if (t.type === 'AMORT') cost[t.code] = Math.max(0, (cost[t.code] || 0) - (t.v || 0));
+        pos[t.code] = q0 + s * t.q;
+        if (Math.abs(pos[t.code]) < 1e-6) cost[t.code] = 0;
+        if (t.type === 'C' || t.type === 'SUB') { flow += t.v + (t.fees || 0); buys += t.v + (t.fees || 0); }
+        if (t.type === 'V') { flow -= t.v - (t.fees || 0) - (t.irrf || 0); sells += t.v; }
+        if (t.type === 'AMORT') { flow -= t.v; }
+      }
+      let value = 0;
+      const byCat = {}, byAsset = {}, invCat = {};
+      for (const c in pos) {
+        const q = pos[c];
+        if (Math.abs(q) < 1e-6) continue;
+        const pr = E.priceAt(c, me, ctx);
+        if (pr == null) continue;
+        const val = q * pr;
+        value += val; byAsset[c] = val;
+        const cat = (state.assets[c] || {}).cat || 'acao';
+        byCat[cat] = (byCat[cat] || 0) + val;
+        invCat[cat] = (invCat[cat] || 0) + (cost[c] || 0);
+      }
+      const prov = provByMonth[ym] || 0;
+      const base = prevValue + flow / 2;
+      const ret = base > 1 ? (value - prevValue - flow + prov) / base : 0;
+      acc *= 1 + ret;
+      out.push({ ym, date: me, value, flow, buys, sells, prov, ret, acc: acc - 1, byCat, byAsset, invCat });
+      prevValue = value;
+    }
+    out.diag = diag;
+    // Rentabilidade pelo sistema de cotas (como o StatusInvest): a carteira é tratada como um fundo; a cada dia
+    // a cota varia pelo resultado do dia (preços + proventos), e aportes e resgates compram ou vendem cotas pelo
+    // valor do dia, sem mexer na rentabilidade.
+    const cota = E.cotaDaily(state, txs, ctx, opts);
+    out.daily = cota.daily;
+    let prevC = 1;
+    for (const m of out) {
+      const c = cota.byMonth[m.ym];
+      if (c == null) continue;
+      m.retDietz = m.ret; m.ret = c / prevC - 1; m.acc = c - 1; prevC = c;
+    }
+    return out;
+  };
+
+  E.cotaDaily = function (state, txs, ctx, opts = {}) {
+    const sorted = E.sortTx(txs);
+    const provByDay = {};
+    for (const p of state.proventos) {
+      if (p.status !== 'pago' || !(p.liq > 0)) continue;
+      if (opts.broker && p.broker !== opts.broker) continue;
+      provByDay[p.pag] = (provByDay[p.pag] || 0) + p.liq;
+    }
+    const end = opts.until || E.today();
+    const daily = []; const byMonth = {};
+    const pos = {};
+    let i = 0, cota = 1, prevV = 0;
+    let d = sorted[0].date;
+    while (d <= end) {
+      let flow = 0, out = provByDay[d] || 0;
+      while (i < sorted.length && sorted[i].date <= d) {
+        const t = sorted[i++];
+        if (t.type === 'DESD' || t.type === 'GRUP') { pos[t.code] = (pos[t.code] || 0) * (t.q || 1); continue; }
+        const s = { C: 1, SUB: 1, BON: 1, CONV_E: 1, V: -1, CONV_S: -1 }[t.type] || 0;
+        pos[t.code] = (pos[t.code] || 0) + s * t.q;
+        if (t.type === 'C' || t.type === 'SUB') flow += t.v + (t.fees || 0);
+        else if (t.type === 'V') flow -= t.v - (t.fees || 0) - (t.irrf || 0);
+        else if (t.type === 'AMORT') out += t.v;
+      }
+      let V = 0;
+      for (const c in pos) {
+        const q = pos[c]; if (Math.abs(q) < 1e-6) continue;
+        const pr = E.priceAt(c, d, ctx); if (pr != null) V += q * pr;
+      }
+      // resultado do dia sobre o patrimônio do dia anterior; aportes e resgates do dia entram pelo valor pago/recebido
+      if (prevV > 1) {
+        let r = (V - flow + out) / prevV - 1;
+        if (!isFinite(r)) r = 0;
+        cota *= 1 + r;
+      } else if (flow > 1) {
+        cota *= V / flow; // primeiro dia: diferença entre o preço pago e o fechamento
+      }
+      if (V > 1 || daily.length) daily.push([d, cota, V]);
+      byMonth[d.slice(0, 7)] = cota;
+      prevV = V;
+      d = E.isoAdd(d, 1);
+    }
+    return { daily, byMonth };
+  };
+
+  // Proventos: agregações para a tela de proventos.
+  E.proventosStats = function (state, opts = {}) {
+    const list = state.proventos.filter((p) => !opts.broker || p.broker === opts.broker);
+    const today = E.today();
+    const ago = (m) => E.addMonths(today.slice(0, 7), -m) + '-01'; // como o StatusInvest: desde o 1º dia do mês
+    const recv = list.filter((p) => p.status === 'pago');
+    const sum = (a) => a.reduce((s, p) => s + p.liq, 0);
+    const st = {
+      total: sum(recv), provisionado: sum(list.filter((p) => p.status !== 'pago')),
+      m6: sum(recv.filter((p) => p.pag >= ago(6))), m12: sum(recv.filter((p) => p.pag >= ago(12))), m24: sum(recv.filter((p) => p.pag >= ago(24))),
+      byMonth: {}, byCat: {}, byAsset: {}, byYear: {},
+    };
+    for (const p of list) {
+      const ym = E.monthKey(opts.byDataCom ? p.dataCom : p.pag);
+      const cat = (state.assets[p.code] || {}).cat || 'acao';
+      (st.byMonth[ym] ||= { total: 0, cats: {}, prov: 0 });
+      if (p.status === 'pago') { st.byMonth[ym].total += p.liq; st.byMonth[ym].cats[cat] = (st.byMonth[ym].cats[cat] || 0) + p.liq; }
+      else st.byMonth[ym].prov += p.liq;
+      const y = ym.slice(0, 4);
+      if (p.status === 'pago') st.byYear[y] = (st.byYear[y] || 0) + p.liq;
+      const a = (st.byAsset[p.code] ||= { code: p.code, cat, total: 0, m12: 0, prov: 0, last: null, perShare12: 0 });
+      if (p.status === 'pago') {
+        a.total += p.liq;
+        if (p.pag >= ago(12)) { a.m12 += p.liq; }
+        if (!a.last || p.pag > a.last.pag) a.last = p;
+        if (p.status === 'pago') st.byCat[cat] = (st.byCat[cat] || 0) + p.liq;
+      } else a.prov += p.liq;
+      if (p.dataCom > ago(12)) a.perShare12 += p.unit;
+    }
+    return st;
+  };
+
+  // Imposto de renda sobre ganho de capital (renda variável) — apuração mensal.
+  E.irMensal = function (state) {
+    const { sales } = E.positions(state.transactions);
+    const dts = E.dayTrades(state.transactions);
+    const months = {};
+    // direitos de subscrição (BTLG12, MXRF12, ITSA1…): pela SC COSIT nº 166/2021, a alienação em bolsa de direitos
+    // de preferência — de ações ou de FII — entra no ganho líquido das operações comuns, à alíquota de 15 %, sem a
+    // isenção de R$ 20 mil (que vale só para ações) e compensável com o prejuízo das operações comuns.
+    const isDireito = (c) => /^[A-Z]{4}1[2-9]$/.test(c) || /^[A-Z]{4}[12]$/.test(c);
+    const cat = (c) => (isDireito(c) ? 'direito' : (state.assets[c] || {}).cat || 'acao');
+    for (const s of sales) {
+      const c = cat(s.code);
+      if (c === 'tesouro' || c === 'fundo' || c === 'rendafixa') continue;
+      if (c === 'etf' && E.ETF_RF.has(s.code)) continue;
+      const ym = E.monthKey(s.date);
+      const m = (months[ym] ||= { ym, vendasAcoes: 0, comum: 0, acoesGanho: 0, etf: 0, direitos: 0, fii: 0, dt: 0, irrf: 0, vendasTotal: 0, ops: [] });
+      const dt = dts[`${s.date}|${s.code}|${s.broker}`];
+      const share = dt ? dt.share : 0;
+      const gSwing = s.gain * (1 - share);
+      if (dt) m.dt += dt.gain * (s.q / (dt.qd / dt.share));
+      if (c === 'fii') m.fii += gSwing;
+      else if (c === 'direito') m.direitos += gSwing;
+      else if (c === 'etf' || c === 'bdr') m.etf += gSwing;
+      else { m.acoesGanho += gSwing; m.vendasAcoes += s.v * (1 - share); }
+      m.vendasTotal += s.v;
+      m.irrf += s.v * 0.00005;
+      m.ops.push(s);
+    }
+    const out = [];
+    let lossComum = 0, lossFii = 0, lossDt = 0, carry = 0;
+    for (const ym of Object.keys(months).sort()) {
+      const m = months[ym];
+      m.isento = m.vendasAcoes <= 20000;
+      const acoesTrib = m.isento ? Math.min(0, m.acoesGanho) : m.acoesGanho;
+      m.isentoValor = m.isento ? Math.max(0, m.acoesGanho) : 0;
+      let baseC = acoesTrib + m.etf + m.direitos;
+      if (baseC > 0) { const u = Math.min(baseC, lossComum); baseC -= u; lossComum -= u; } else { lossComum += -baseC; baseC = 0; }
+      let baseF = m.fii;
+      if (baseF > 0) { const u = Math.min(baseF, lossFii); baseF -= u; lossFii -= u; } else { lossFii += -baseF; baseF = 0; }
+      let baseD = m.dt;
+      if (baseD > 0) { const u = Math.min(baseD, lossDt); baseD -= u; lossDt -= u; } else { lossDt += -baseD; baseD = 0; }
+      m.impComum = baseC * 0.15; m.impFii = baseF * 0.2; m.impDt = baseD * 0.2;
+      m.imposto = Math.max(0, m.impComum + m.impFii + m.impDt - m.irrf);
+      m.lossComum = lossComum; m.lossFii = lossFii; m.lossDt = lossDt;
+      const devido = m.imposto + carry;
+      m.darf = devido >= 10 ? r2(devido) : 0;
+      carry = devido >= 10 ? 0 : devido;
+      m.acumulado = carry;
+      out.push(m);
+    }
+    return out;
+  };
+
+  // DARF código 6015 (ganhos líquidos em renda variável, pessoa física). Vencimento: último dia útil do mês seguinte
+  // (feriados nacionais não considerados). Atraso: multa de 0,33 % ao dia (máx. 20 %) e juros = Selic acumulada dos
+  // meses entre o vencimento e o pagamento + 1 % no mês do pagamento.
+
+  // Taxa interna de retorno anual (XIRR) para fluxos [data, valor]; null se não houver solução
+  E.xirr = function (flows) {
+    const f = flows.filter((x) => x[1] && isFinite(x[1])).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+    if (f.length < 2 || !f.some((x) => x[1] > 0) || !f.some((x) => x[1] < 0)) return null;
+    const t0 = Date.parse(f[0][0]); const yrs = f.map((x) => (Date.parse(x[0]) - t0) / 31557600000);
+    const npv = (r) => f.reduce((a, x, i) => a + x[1] / Math.pow(1 + r, yrs[i]), 0);
+    let lo = -0.9999, hi = 10, vlo = npv(lo), vhi = npv(hi);
+    if (vlo * vhi > 0) return null;
+    for (let k = 0; k < 200; k++) { const mid = (lo + hi) / 2, v = npv(mid); if (Math.abs(v) < 1e-7) return mid; if (v * vlo > 0) { lo = mid; vlo = v; } else hi = mid; }
+    return (lo + hi) / 2;
+  };
+  // data ISO (aaaa-mm-dd) de um instante em milissegundos ou de uma string de data
+  E.isoDate = (x) => (typeof x === 'number' ? new Date(x - new Date(x).getTimezoneOffset() * 60000).toISOString().slice(0, 10) : String(x).slice(0, 10));
+  E.darfVencimento = function (ym) {
+    const [y, m] = E.addMonths(ym, 1).split('-').map(Number);
+    const d = new Date(Date.UTC(y, m, 0)); while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
+  };
+  E.darfCalculo = function (principal, ym, pagamento, selic) {
+    const venc = E.darfVencimento(ym);
+    if (pagamento <= venc) return { venc, dias: 0, multa: 0, juros: 0, jurosPct: 0, total: principal };
+    const dias = Math.round((Date.parse(pagamento) - Date.parse(venc)) / 864e5);
+    const multa = Math.min(0.2, 0.0033 * dias) * principal;
+    let pct = 0; const ini = E.addMonths(venc.slice(0, 7), 1), fimM = pagamento.slice(0, 7);
+    for (let k = ini; k < fimM; k = E.addMonths(k, 1)) pct += (selic && selic[k]) || 0;
+    if (fimM > venc.slice(0, 7)) pct += 1;
+    const juros = principal * pct / 100;
+    return { venc, dias, multa: r2(multa), juros: r2(juros), jurosPct: pct, total: r2(principal + multa + juros) };
+  };
+
+  E.bensDireitos = function (state, year) {
+    const { pos } = E.positions(state.transactions, { until: `${year}-12-31` });
+    const code = (c) => {
+      const a = state.assets[c] || {};
+      switch (a.cat) {
+        case 'acao': return '03-01'; case 'fii': return '07-03';
+        case 'etf': return E.ETF_RF.has(c) ? '07-08' : '07-09';
+        case 'bdr': return '04-04'; case 'tesouro': return '04-02';
+        case 'fundo': return '07-01'; case 'rendafixa': return '04-02';
+        default: return '99-99';
+      }
+    };
+    const prev = E.positions(state.transactions, { until: `${year - 1}-12-31` }).pos;
+    const rows = [];
+    for (const c of new Set([...Object.keys(pos), ...Object.keys(prev)])) {
+      const p = pos[c] || { q: 0, cost: 0, brokers: {} }, pp = prev[c] || { q: 0, cost: 0 };
+      if (p.q < 1e-9 && pp.q < 1e-9) continue;
+      rows.push({ code: c, name: (state.assets[c] || {}).name || c, cat: (state.assets[c] || {}).cat, grupo: code(c), q: p.q, cost: p.cost, prevCost: pp.cost, prevQ: pp.q, brokers: Object.keys(p.brokers || {}) });
+    }
+    return rows.sort((a, b) => a.grupo.localeCompare(b.grupo) || a.code.localeCompare(b.code));
+  };
+
+  E.rendimentosAno = function (state, year) {
+    const out = { isentos: {}, jcp: {}, rendTrib: {}, aluguel: {} };
+    for (const p of state.proventos) {
+      if (p.status !== 'pago' || !p.pag.startsWith(String(year))) continue;
+      const k = p.code;
+      if (p.type === 'JCP') out.jcp[k] = (out.jcp[k] || 0) + p.liq;
+      else if (p.type === 'REND_TRIB') out.rendTrib[k] = (out.rendTrib[k] || 0) + p.liq;
+      else if (p.type === 'ALUGUEL') out.aluguel[k] = (out.aluguel[k] || 0) + p.liq;
+      else out.isentos[k] = (out.isentos[k] || 0) + p.liq;
+    }
+    return out;
+  };
+
+  // Conciliação entre negócios das notas e lançamentos.
+  // Código do direito de subscrição de um negócio marcado "DM" (ex.: "FII BTLG BTLG12 DM" → BTLG12; sem código → FII com final 12).
+  E.rightCode = (spec, code) => ((String(spec || '').match(/\b([A-Z]{4}1[2-9])\b/) || [])[1]) || String(code || '').replace(/11$/, '12');
+  E.reconcile = function (state) {
+    const txs = state.transactions.filter((t) => (t.type === 'C' || t.type === 'V') && ['acao', 'fii', 'etf', 'bdr'].includes((state.assets[t.code] || {}).cat));
+    const notas = state.notas.filter((n) => n.code);
+    const key = (d, c, s) => `${d}|${c}|${s}`;
+    const A = {}, S = {};
+    // a mesma nota pode estar em dois arquivos (avulsa e reenvio mensal da Rico/XP): conta uma vez só
+    const vistos = {};
+    for (const n of notas) {
+      // Rico e XP são a mesma corretora: a nota mensal consolidada (XPINC_NOTA_NEGOCIACAO…) sai como Rico e a avulsa
+      // como XP, às vezes com número diferente em uma unidade; o negócio é o mesmo
+      const grp = n.broker === 'RICO' || n.broker === 'XP' ? 'XP' : n.broker;
+      const sig = `${grp}|${n.date}|${n.code}|${n.cv}|${n.q}|${n.v}`;
+      const orig = `${n.file}|${n.broker}`;
+      if (vistos[sig] && vistos[sig] !== orig) continue;
+      vistos[sig] = orig;
+      if (n.subscricao && n.cv === 'C') continue; // compra de direito: o custo entra na subscrição exercida, não vira lançamento
+      const nc = n.subscricao ? E.rightCode(n.spec, n.code) : n.code;
+      const k = key(n.date, nc, n.cv);
+      const a = (A[k] ||= { date: n.date, code: nc, orig: n.code, side: n.cv, q: 0, v: 0, custos: 0, brokers: new Set(), notas: new Set(), specs: new Set(), items: [], sub: true });
+      a.q += n.q; a.v += n.v; a.custos += n.custos || 0; a.brokers.add(n.broker); a.notas.add(n.nota); a.specs.add(n.spec); a.items.push(n);
+      a.sub = a.sub && !!n.subscricao;
+    }
+    for (const t of txs) {
+      const k = key(t.date, t.code, t.type);
+      const s = (S[k] ||= { date: t.date, code: t.code, side: t.type, q: 0, v: 0, fees: 0, rows: [] });
+      s.q += t.q; s.v += t.v; s.fees += t.fees || 0; s.rows.push(t);
+    }
+    const res = { ok: [], ajustado: [], divergente: [], soNota: [], soLanc: [], corretora: [] };
+    const used = new Set();
+    const firstNote = notas.reduce((m, n) => (n.date < m ? n.date : m), '9999');
+    const tr = (state.settings && state.settings.transferencias) || [];
+    const moved = (from, to) => tr.some((x) => x.de === from && x.para === to);
+    const eq = (nb, lb) => nb === lb || (nb === 'RICO' && lb === 'XP') || (nb === 'XP' && lb === 'RICO') || moved(nb, lb) || (nb === 'RICO' && moved('XP', lb));
+    const sameBroker = (a, s) => s.rows.some((r) => [...a.brokers].some((nb) => eq(nb, r.broker)));
+    for (const k of Object.keys(A).sort()) {
+      const a = A[k];
+      let s = S[k];
+      let shifted = null;
+      if (!s) {
+        for (let dd = -3; dd <= 3 && !s; dd++) {
+          if (!dd) continue;
+          const d2 = new Date(Date.parse(a.date) + dd * 86400000).toISOString().slice(0, 10);
+          const k2 = key(d2, a.code, a.side);
+          if (S[k2] && !used.has(k2) && Math.abs(S[k2].v - a.v) < 0.02 * a.v + 1) { s = S[k2]; shifted = d2; used.add(k2); }
+        }
+        if (!s) {
+          // procura em qualquer data (até 400 dias) mesmo valor exato — possível erro de data
+          for (const k2 in S) {
+            const s2 = S[k2];
+            if (used.has(k2) || s2.code !== a.code || s2.side !== a.side) continue;
+            if (Math.abs(s2.v - a.v) < 0.01 && Math.abs(daysBetween(a.date, s2.date)) < 400) { s = s2; shifted = s2.date; used.add(k2); break; }
+          }
+        }
+        if (!s) { res.soNota.push({ nota: a }); continue; }
+        res.divergente.push({ nota: a, lanc: s, motivo: `data diferente (lançamento em ${fmtD(shifted)})`, fix: { kind: 'date', date: a.date } });
+        continue;
+      }
+      used.add(k);
+      const dv = Math.abs(s.v - a.v), dq = Math.abs(s.q - a.q);
+      if (dv <= 0.05 && dq < 1e-6) {
+        if (!sameBroker(a, s)) res.corretora.push({ nota: a, lanc: s });
+        else res.ok.push({ nota: a, lanc: s });
+      } else if (dv <= 0.05) {
+        res.ajustado.push({ nota: a, lanc: s, fator: s.q / a.q });
+      } else {
+        res.divergente.push({ nota: a, lanc: s, motivo: dq < 1e-6 ? 'preço/valor diferente' : 'quantidade e valor diferentes', fix: { kind: 'value', q: a.q, v: a.v } });
+      }
+    }
+    for (const k in S) if (!used.has(k)) res.soLanc.push({ lanc: S[k], antes: S[k].date < firstNote });
+    res.soNota.sort((x, y) => (x.nota.date < y.nota.date ? -1 : 1));
+    res.soLanc.sort((x, y) => (x.lanc.date < y.lanc.date ? -1 : 1));
+    return res;
+  };
+  function fmtD(d) { return d ? d.split('-').reverse().join('/') : ''; }
+
+  root.Engine = E;
+  if (typeof module !== 'undefined') module.exports = E;
+})(typeof window !== 'undefined' ? window : globalThis);
