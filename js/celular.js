@@ -259,7 +259,7 @@
       c.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, xAxis: { type: 'category', data: D.map((m) => m.ym.slice(5) + '/' + m.ym.slice(2, 4)) }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => (x >= 1000 ? x / 1000 + 'k' : x) } },
         tooltip: { valueFormatter: (x) => brl(x) },
         series: [{ name: 'Patrimônio', type: 'line', symbol: 'emptyCircle', symbolSize: 4, areaStyle: { opacity: 0.12 }, data: D.map((m) => Math.round(m.value)), itemStyle: { color: css('--accent') } },
-          { name: 'Valor aplicado', type: 'line', step: 'end', symbol: 'emptyCircle', symbolSize: 4, data: D.map((m) => Math.round(Object.values(m.invCat || {}).reduce((a, x) => a + x, 0))), itemStyle: { color: '#a78bfa' } }] }, true);
+          { name: 'Valor aplicado', type: 'line', symbol: 'emptyCircle', symbolSize: 4, data: D.map((m) => Math.round(Object.values(m.invCat || {}).reduce((a, x) => a + x, 0))), itemStyle: { color: '#a78bfa' } }] }, true);
     };
     intervalo($('#int-t'), desenha, '24'); desenha('24');
   }
