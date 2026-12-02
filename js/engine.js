@@ -199,6 +199,28 @@
   // efetivamente pagos (transações) e com a cotação atual. Cada ponto é comparado com a interpolação entre esses
   // preços conhecidos: escala geral errada é corrigida por um fator único; pontos isolados fora da faixa plausível
   // são trocados pela interpolação.
+  // Os fechamentos do Yahoo vêm corrigidos por desdobramentos, grupamentos e bonificações (todos tratados como
+  // "split"); multiplicar cada preço pelos fatores dos eventos posteriores devolve o preço negociado na época.
+  E.desfazSplits = function (hist, splits) {
+    const sp = (splits || []).filter((x) => x && x.date && x.factor > 0 && x.factor !== 1).sort((a, b) => (a.date < b.date ? -1 : 1));
+    if (!hist || !sp.length) return hist;
+    return hist.map(([d, p]) => { let f = 1; for (const x of sp) if (x.date > d) f *= x.factor; return [d, p * f]; });
+  };
+  // Quais desses eventos desfazer, conforme a forma como as operações estão registradas: se a posição existia na data e
+  // não há lançamento do evento (desdobramento, grupamento ou bonificação), as notas antigas já estão na base corrigida
+  // (como o CEI e a B3 mostram) e o histórico fica como o Yahoo entrega; sem posição na data, vale o preço da época.
+  E.splitsEfetivos = function (splits, txsDoAtivo) {
+    const sp = (splits || []).filter((x) => x && x.date && x.factor > 0 && x.factor !== 1);
+    if (!sp.length) return [];
+    const txs = txsDoAtivo || [], ev = txs.filter((t) => t.type === 'DESD' || t.type === 'GRUP' || t.type === 'BON').map((t) => t.date);
+    const code = txs.length ? txs[0].code : null;
+    return sp.filter((x) => {
+      if (ev.some((d) => Math.abs(daysBetween(d, x.date)) <= 20)) return true;
+      if (!code) return true;
+      const p = E.positions(txs, { until: E.isoAdd(x.date, -1) }).pos[code];
+      return !(p && p.q > 1e-9);
+    });
+  };
   E.cleanHistory = function (code, hist, pts) {
     const info = { code, scale: 1, replaced: 0, points: hist ? hist.length : 0 };
     if (!hist || !hist.length || !pts || !pts.length) return { hist, info };
@@ -216,12 +238,33 @@
     const ratios = [];
     for (const [d, p] of hist) if (p > 0 && near(d) <= 31) { const r = p / interp(d); if (r > 0 && isFinite(r)) ratios.push(r); }
     ratios.sort((a, b) => a - b);
-    if (ratios.length) {
+    // não reescala quando o ponto conhecido mais recente (em geral a cotação atual) já concorda com o histórico:
+    // a discordância está em notas antigas registradas em outra base, não no histórico
+    const ult = pts[pts.length - 1], hUlt = hist.filter(([d]) => d <= ult[0]).pop();
+    const recenteOk = hUlt && Math.abs(daysBetween(hUlt[0], ult[0])) <= 10 && hUlt[1] > 0 && ult[1] > 0 && Math.abs(hUlt[1] / ult[1] - 1) < 0.15;
+    if (ratios.length && !recenteOk) {
       const med = ratios[ratios.length >> 1];
       if (med > 1.3 || med < 0.77) info.scale = 1 / med;
     }
+    // histórico com trecho em outra base (ex.: Yahoo com fator errado num período antigo, enquanto as notas e a cotação
+    // recentes concordam): fator local, só onde pelo menos duas notas vizinhas discordam no mesmo sentido em mais de 15 %
+    let local = null;
+    if (recenteOk) {
+      const hAt = (d) => { let r = null; for (const x of hist) { if (x[0] > d) break; r = x; } return r && Math.abs(daysBetween(r[0], d)) <= 7 ? r[1] : null; };
+      const rk = pts.map(([d, p]) => { const h = hAt(d); return [d, h > 0 && p > 0 ? p / h : null]; }).filter((x) => x[1] != null);
+      const fora = (r) => Math.abs(r - 1) > 0.15;
+      const fk = rk.map(([d, r], i) => { const viz = [rk[i - 1], rk[i + 1]].filter(Boolean); return [d, fora(r) && viz.some((v) => fora(v[1]) && (v[1] > 1) === (r > 1)) ? r : 1]; });
+      if (fk.some((x) => x[1] !== 1)) {
+        info.local = fk.filter((x) => x[1] !== 1).length;
+        local = (d) => {
+          if (d <= fk[0][0]) return fk[0][1];
+          for (let i = 1; i < fk.length; i++) if (d <= fk[i][0]) { const [d0, a] = fk[i - 1], [d1, b] = fk[i]; const f = daysBetween(d0, d) / Math.max(1, daysBetween(d0, d1)); return a * Math.pow(b / a, f); }
+          return fk[fk.length - 1][1];
+        };
+      }
+    }
     const out = hist.map(([d, p]) => {
-      let x = p * info.scale;
+      let x = p * info.scale * (local ? local(d) : 1);
       const ref = interp(d); const r = x / ref; const dist = near(d);
       // perto de um preço conhecido a tolerância é menor; longe, aceita oscilações maiores do mercado
       const lim = dist <= 45 ? 1.8 : dist <= 400 ? 3 : 5;
@@ -244,8 +287,23 @@
     // usa o histórico diário quando existe (mais preciso); senão o mensal
     const srcHist = Object.assign({}, state.history || {}, state.historyD || {});
     for (const c in srcHist) {
-      const raw = (srcHist[c] || []).map(([d, p]) => [d, p * unadj(c, d)]);
-      const r = E.cleanHistory(c, raw, kp[c]);
+      // com os eventos do Yahoo (inclui bonificações), desfaz só os que as notas refletem; senão, os desdobramentos lançados
+      const spY = ((state.marketEvents || {})[c] || {}).splits;
+      const ef = spY && spY.length ? E.splitsEfetivos(spY, state.transactions.filter((t) => t.code === c)) : null;
+      let r;
+      const F = (d) => { let f = 1; if (ef) { for (const x of ef) if (x.date > d) f *= x.factor; } else f = unadj(c, d); return f; };
+      // o filtro de preços absurdos (mediana) descarta negócios de um ativo que de fato desabou (ex.: IRBR3, TCSA3);
+      // os que batem com o fechamento do dia no Yahoo voltam a valer como pontos conhecidos
+      {
+        const h = srcHist[c] || [], yEm = (d) => { let lo = 0, hi = h.length - 1, r0 = null; while (lo <= hi) { const m = (lo + hi) >> 1; if (h[m][0] <= d) { r0 = h[m][1]; lo = m + 1; } else hi = m - 1; } return r0; };
+        const tem = new Set((kp[c] || []).map((x) => x[0]));
+        const extra = state.transactions.filter((t) => t.code === c && (t.type === 'C' || t.type === 'V' || t.type === 'SUB') && t.p > 0 && !tem.has(t.date)).filter((t) => { const y = yEm(t.date); return y > 0 && Math.abs(t.p / (y * F(t.date)) - 1) < 0.15; }).map((t) => [t.date, t.p]);
+        if (extra.length) kp[c] = [...(kp[c] || []), ...extra].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+      }
+      if (ef) { // limpa na base do Yahoo (notas da época ÷ fatores posteriores) e só depois volta ao preço da época
+        r = E.cleanHistory(c, srcHist[c] || [], kp[c] && kp[c].map(([d, p]) => [d, p / F(d)]));
+        r.hist = E.desfazSplits(r.hist, ef);
+      } else r = E.cleanHistory(c, (srcHist[c] || []).map(([d, p]) => [d, p * unadj(c, d)]), kp[c]);
       hist[c] = r.hist;
       if (r.info.scale !== 1 || r.info.replaced) diag.push(r.info);
     }

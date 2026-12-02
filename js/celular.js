@@ -172,7 +172,8 @@
     }
     if (p.q > 1e-9) { pmH.push([E.today(), pmH[pmH.length - 1][1]]); pmL.push([E.today(), pmL[pmL.length - 1][1]]); }
     // TIR com os fluxos reais
-    const hist = ((S.historyD || {})[code] && S.historyD[code].length ? S.historyD[code] : S.history[code]) || [];
+    // preço da época: desfaz os desdobramentos e bonificações que o Yahoo embute e que as notas refletem (mesma regra do PC)
+    const hist = E.desfazSplits(((S.historyD || {})[code] && S.historyD[code].length ? S.historyD[code] : S.history[code]) || [], E.splitsEfetivos(((S.marketEvents || {})[code] || {}).splits, TX.filter((t) => t.code === code))) || [];
     const fl = [];
     for (const t of tx) {
       if (t.type === 'C' || t.type === 'SUB') fl.push([t.date, -(t.v + (t.fees || 0))]);
