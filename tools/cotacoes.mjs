@@ -17,8 +17,14 @@ const senha = process.env.CARTEIRA_SENHA;
 if (!senha) { console.log('Segredo CARTEIRA_SENHA não configurado; nada a fazer.'); process.exit(0); }
 if (!fs.existsSync(arqCarteira)) { console.log('Ainda não há carteira publicada; nada a fazer.'); process.exit(0); }
 
+// Qualquer erro inesperado sai sem detalhes, para não expor dados da carteira no log público.
+process.on('uncaughtException', (e) => { console.log('Falha na atualização (' + (e && e.name || 'erro') + ').'); process.exit(1); });
+process.on('unhandledRejection', (e) => { console.log('Falha na atualização (' + (e && e.name || 'erro') + ').'); process.exit(1); });
+
 const hoje = new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
-const P = await C.decifrar(fs.readFileSync(arqCarteira, 'utf8'), senha);
+let P;
+try { P = await C.decifrar(fs.readFileSync(arqCarteira, 'utf8'), senha); }
+catch { console.log('A senha do segredo CARTEIRA_SENHA não abre data/carteira.enc: confira se é a mesma usada na extensão.'); process.exit(1); }
 const cods = P.codigos || [];
 const out = { geradoEm: new Date().toISOString(), quotes: {}, recent: {}, dividends: {}, falhas: [] };
 
@@ -66,4 +72,5 @@ if (fs_.length) {
   }
 }
 fs.writeFileSync(arqCot, await C.cifrar(out, senha));
-console.log(`Cotações: ${Object.keys(out.quotes).length} de ${cods.length} ativos.${out.falhas.length ? ' Falhas: ' + out.falhas.join('; ') : ''}`);
+// O repositório é público e os registros do Actions também: só números vão para o log; os nomes dos ativos com falha ficam no arquivo cifrado.
+console.log(`Cotações: ${Object.keys(out.quotes).length} de ${cods.length} ativos; ${out.falhas.length} falha(s).`);
