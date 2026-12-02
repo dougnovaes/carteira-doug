@@ -100,6 +100,29 @@
     return { val, custo, dia, ult };
   }
 
+  // TIR da carteira: compras e subscrições saem; vendas (líquidas de taxas e IRRF), resgates, amortizações e
+  // proventos creditados entram; DARFs pagos saem; o valor de hoje entra no fim. Mesmo cálculo da extensão.
+  let tirCache = null;
+  function tirCarteira(valorHoje) {
+    if (tirCache && tirCache.v === valorHoje) return tirCache.r;
+    const hoje = E.today(), fl = [];
+    for (const t of TX) {
+      if (t.type === 'C' || t.type === 'SUB') fl.push([t.date, -((t.v || 0) + (t.fees || 0))]);
+      else if (t.type === 'V') fl.push([t.date, (t.v || 0) - (t.fees || 0) - (t.irrf || 0)]);
+    }
+    for (const x of S.proventos) if (x.status === 'pago' && x.pag && x.pag <= hoje && x.liq) fl.push([x.pag, x.liq]);
+    for (const d of Object.values(S.settings.darfs || {})) if (d && d.data && d.valor > 0) fl.push([d.data, -d.valor]);
+    const r = { total: E.xirr([...fl, [hoje, valorHoje]]), m12: null };
+    try {
+      const ser = E.monthlySeries({ ...S, transactions: TX.filter((t) => t.type !== 'AMORT') }, {});
+      const a = new Date(hoje + 'T12:00:00Z'); a.setUTCMonth(a.getUTCMonth() - 12); const alvo = a.toISOString().slice(0, 10);
+      const x = (ser.daily || []).filter((y) => y[0] <= alvo).pop();
+      if (x && x[2] > 0) r.m12 = E.xirr([[x[0], -x[2]], ...fl.filter((f) => f[0] > x[0]), [hoje, valorHoje]]);
+    } catch (e) { /* sem histórico suficiente */ }
+    tirCache = { v: valorHoje, r };
+    return r;
+  }
+
   function pageCarteira(v) {
     $('#titulo').textContent = 'Carteira';
     const t = totais();
@@ -114,6 +137,7 @@
         <section class="resumo">
           <div class="big"><small>Patrimônio</small><b>${brl(t.val)}</b><span class="${cls(t.dia)}">${!t.ult || t.ult === E.today() ? 'hoje' : 'em ' + fd(t.ult)} ${t.dia >= 0 ? '▲' : '▼'} ${brl(t.dia)}</span></div>
           <div class="kv"><div><small>Valor aplicado</small><b>${brl(t.custo)}</b></div><div><small>Lucro não realizado</small><b class="${cls(t.val - t.custo)}">${brl(t.val - t.custo)}</b><span class="${cls(t.val - t.custo)}">${pct(t.val / t.custo - 1)}</span></div></div>
+          ${(() => { const r = tirCarteira(t.val); return `<div class="kv"><div><small>TIR desde o início</small><b class="${cls(r.total)}">${pct(r.total)}</b><span>ao ano</span></div><div><small>TIR 12 meses</small><b class="${cls(r.m12)}">${pct(r.m12)}</b><span>ao ano</span></div></div>`; })()}
           <div class="barra">${ordem.map((k) => { const s = cats[k].reduce((a, c) => a + valC(c), 0); return `<i style="width:${(s / t.val) * 100}%;background:${catColor(k)}" title="${E.CATS[k] || k}"></i>`; }).join('')}</div>
         </section>
         <div class="ordenar">Ordenar por <select id="ord">${Object.entries({ valor: 'valor', dia: 'variação do dia', res: 'resultado', nome: 'nome' }).map(([k, n]) => `<option value="${k}" ${k === ord ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
