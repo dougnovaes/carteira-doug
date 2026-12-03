@@ -434,7 +434,13 @@
       byMonth: {}, byCat: {}, byAsset: {}, byYear: {},
     };
     for (const p of list) {
-      const ym = E.monthKey(opts.byDataCom ? p.dataCom : p.pag);
+      const base = opts.byDataCom ? p.dataCom : p.pag;
+      if (!base) { // provisionado ainda sem data de pagamento: entra no total a receber e no ativo, não no gráfico por mês
+        const cat0 = (state.assets[p.code] || {}).cat || 'acao';
+        (st.byAsset[p.code] ||= { code: p.code, cat: cat0, total: 0, m12: 0, prov: 0, last: null, perShare12: 0 }).prov += p.liq;
+        continue;
+      }
+      const ym = E.monthKey(base);
       const cat = (state.assets[p.code] || {}).cat || 'acao';
       (st.byMonth[ym] ||= { total: 0, cats: {}, prov: 0 });
       if (p.status === 'pago') { st.byMonth[ym].total += p.liq; st.byMonth[ym].cats[cat] = (st.byMonth[ym].cats[cat] || 0) + p.liq; }
