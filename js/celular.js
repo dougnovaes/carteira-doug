@@ -67,10 +67,14 @@
     const k = tela + '|' + el.id, vivo = el.id && vivos[k];
     if (vivo && !vivo.c.isDisposed()) {
       if (vivo.el !== el) el.replaceWith(vivo.el);
-      requestAnimationFrame(() => vivo.c.resize());
+      // só redimensiona se o tamanho mudou: redimensionar redesenha sem animação e cortaria a transição
+      if (vivo.c.getWidth() !== vivo.el.clientWidth || vivo.c.getHeight() !== vivo.el.clientHeight) vivo.c.resize();
       return vivo.c;
     }
     const c = echarts.init(el, null, { renderer: 'canvas' });
+    // cada série ganha id = nome: ao trocar as séries, a de mesmo id é reconhecida e só muda de valor (sem renascer)
+    const orig = c.setOption.bind(c);
+    c.setOption = (o, ...r) => { if (o && Array.isArray(o.series)) o.series.forEach((sr) => { if (sr && sr.id == null && sr.name != null) sr.id = sr.name; }); return orig(o, ...r); };
     if (el.id) vivos[k] = { c, el };
     c.setOption(Object.assign({ textStyle: { fontFamily: 'inherit', color: css('--muted') }, grid: { left: 48, right: 12, top: 16, bottom: 46 },
       tooltip: { trigger: 'axis', confine: true, backgroundColor: css('--card'), borderColor: css('--line'), textStyle: { color: css('--ink') } } }, opt));
