@@ -87,17 +87,19 @@
   }
   const desde = (k) => (k === 'tudo' ? null : E.addMonths(E.today().slice(0, 7), -+k) + E.today().slice(7));
 
+  // caixa informado na extensão (Configurações), somado ao patrimônio como no computador
+  const caixa = () => Object.values((S.settings && S.settings.caixa) || {}).reduce((a, v) => a + (+v || 0), 0);
   function totais() {
     let val = 0, custo = 0, dia = 0;
     // último pregão com cotação entre os ativos em carteira (fim de semana e feriado mostram o pregão anterior)
     const ult = Object.keys(POS).filter((c) => POS[c].q > 1e-9).map((c) => (S.quotes[c] || {}).date || '').sort().pop() || '';
     for (const c in POS) {
       const p = POS[c]; if (p.q <= 1e-9) continue;
-      const px = preco(c) ?? (p.q ? p.cost / p.q : 0), q = S.quotes[c] || {};
+      const px = preco(c) ?? p.pm, q = S.quotes[c] || {};
       val += p.q * px; custo += p.cost;
       if (q.variation != null && q.date === ult) dia += p.q * px * (q.variation / (100 + q.variation));
     }
-    return { val, custo, dia, ult };
+    return { val, custo, dia, ult, caixa: caixa() };
   }
 
   // TIR da carteira: compras e subscrições saem; vendas (líquidas de taxas e IRRF), resgates, amortizações e
@@ -128,14 +130,14 @@
     const t = totais();
     const cats = {};
     for (const c in POS) { const p = POS[c]; if (p.q <= 1e-9) continue; const k = catOf(c); (cats[k] ||= []).push(c); }
-    const valC = (c) => POS[c].q * (preco(c) ?? POS[c].cost / POS[c].q);
+    const valC = (c) => POS[c].q * (preco(c) ?? POS[c].pm);
     const ordem = E.CAT_ORDER.filter((k) => cats[k]).concat(Object.keys(cats).filter((k) => !E.CAT_ORDER.includes(k)));
     let ord = localStorage.getItem('cd-ord') || 'valor';
     const draw = () => {
       const key = { valor: (c) => -valC(c), dia: (c) => -((S.quotes[c] || {}).variation ?? -999), res: (c) => -(valC(c) / POS[c].cost - 1), nome: (c) => rot(c) };
       v.innerHTML = `
         <section class="resumo">
-          <div class="big"><small>Patrimônio</small><b>${brl(t.val)}</b><span class="${cls(t.dia)}">${!t.ult || t.ult === E.today() ? 'hoje' : 'em ' + fd(t.ult)} ${t.dia >= 0 ? '▲' : '▼'} ${brl(t.dia)}</span></div>
+          <div class="big"><small>Patrimônio</small><b>${brl(t.val + t.caixa)}</b><span class="${cls(t.dia)}">${!t.ult || t.ult === E.today() ? 'hoje' : 'em ' + fd(t.ult)} ${t.dia >= 0 ? '▲' : '▼'} ${brl(t.dia)}</span>${t.caixa ? `<span>inclui caixa de ${brl(t.caixa)}</span>` : ''}</div>
           <div class="kv"><div><small>Valor aplicado</small><b>${brl(t.custo)}</b></div><div><small>Lucro não realizado</small><b class="${cls(t.val - t.custo)}">${brl(t.val - t.custo)}</b><span class="${cls(t.val - t.custo)}">${pct(t.val / t.custo - 1)}</span></div></div>
           ${(() => { const r = tirCarteira(t.val); return `<div class="kv"><div><small>TIR desde o início</small><b class="${cls(r.total)}">${pct(r.total)}</b><span>ao ano</span></div><div><small>TIR 12 meses</small><b class="${cls(r.m12)}">${pct(r.m12)}</b><span>ao ano</span></div></div>`; })()}
           <div class="barra">${ordem.map((k) => { const s = cats[k].reduce((a, c) => a + valC(c), 0); return `<i style="width:${(s / t.val) * 100}%;background:${catColor(k)}" title="${E.CATS[k] || k}"></i>`; }).join('')}</div>
@@ -184,6 +186,7 @@
     if (p.q > 1e-9) fl.push([E.today(), value]);
     const tir = E.xirr(fl), ganho = fl.reduce((a, x) => a + x[1], 0);
     const provTot = provs.reduce((a, x) => a + x.liq, 0);
+    const aRec = S.proventos.filter((x) => x.code === code && x.status !== 'pago').sort((a, b) => ((a.pag || '9') < (b.pag || '9') ? -1 : 1));
     // se vender hoje
     let saida = '';
     if (p.q > 1e-9 && px) {
@@ -205,7 +208,7 @@
       <section class="card"><h3>Preço × preço médio</h3><div class="int" id="int-a"></div><div id="ch-a" class="ch"></div>
         <p class="nota">Linha laranja: preço médio líquido de proventos (custo − proventos ÷ quantidade). Preço acima dela: lucro contando os proventos.</p></section>
       <section class="card"><h3>Operações</h3>${tx.filter((t) => ['C', 'V', 'SUB', 'BON'].includes(t.type)).slice().reverse().slice(0, 30).map((t) => `<div class="mini"><span>${fd(t.date)}</span><span>${E.TYPES[t.type] || t.type}</span><span>${qty(t.q)}</span><span>${brl(t.v)}</span></div>`).join('') || '<p class="nota">Nenhuma.</p>'}</section>
-      <section class="card"><h3>Proventos</h3>${provs.slice().reverse().slice(0, 24).map((x) => `<div class="mini"><span>${fd(x.pag)}</span><span>${E.PTYPES[x.type] || x.type}</span><span></span><span>${brl(x.liq)}</span></div>`).join('') || '<p class="nota">Nenhum.</p>'}</section>`;
+      <section class="card"><h3>Proventos</h3>${aRec.map((x) => `<div class="mini"><span>${x.pag ? fd(x.pag) : 'sem data'}</span><span>${E.PTYPES[x.type] || x.type}</span><span class="tag">a receber</span><span>${brl(x.liq)}</span></div>`).join('')}${provs.slice().reverse().slice(0, 24).map((x) => `<div class="mini"><span>${fd(x.pag)}</span><span>${E.PTYPES[x.type] || x.type}</span><span>${x.reembolso ? 'reembolso' : ''}</span><span>${brl(x.liq)}</span></div>`).join('') || (aRec.length ? '' : '<p class="nota">Nenhum.</p>')}</section>`;
     const pri = tx.length ? E.addMonths(tx.map((t) => t.date).sort()[0].slice(0, 7), -1) + '-01' : null;
     const c = chart($('#ch-a'), {});
     const desenha = (k) => {
@@ -223,13 +226,14 @@
 
   function pageProventos(v) {
     $('#titulo').textContent = 'Proventos';
-    const hoje = E.today(), ini12 = E.addMonths(hoje.slice(0, 7), -12) + hoje.slice(7);
-    const pagos = S.proventos.filter((p) => p.status === 'pago');
-    const tot12 = pagos.filter((p) => p.pag > ini12 && p.pag <= hoje).reduce((a, p) => a + p.liq, 0);
-    const futuros = S.proventos.filter((p) => p.status !== 'pago' || p.pag > hoje).sort((a, b) => ((a.pag || '9') < (b.pag || '9') ? -1 : 1));
-    const totF = futuros.reduce((a, p) => a + (p.liq || 0), 0);
+    const hoje = E.today();
+    // mesmas regras do computador (E.proventosStats): 12 meses contados desde o 1º dia do mês; a receber = provisionados
+    const st = E.proventosStats(S), pagos = S.proventos.filter((p) => p.status === 'pago');
+    const tot12 = st.m12;
+    const futuros = S.proventos.filter((p) => p.status !== 'pago').sort((a, b) => ((a.pag || '9') < (b.pag || '9') ? -1 : 1));
+    const totF = st.provisionado;
     const recentes = pagos.filter((p) => p.pag <= hoje).sort((a, b) => (a.pag < b.pag ? 1 : -1)).slice(0, 40);
-    const linha = (p) => `<a class="linha" href="#ativo/${encodeURIComponent(p.code)}"><div class="l1"><b>${esc(rot(p.code))}</b><span>${brl(p.liq)}</span></div><div class="l2"><span>${E.PTYPES[p.type] || p.type} · ${qty(p.q || 0)} cotas</span><span>${p.pag ? fd(p.pag) : 'sem data'}</span></div></a>`;
+    const linha = (p) => `<a class="linha" href="#ativo/${encodeURIComponent(p.code)}"><div class="l1"><b>${esc(rot(p.code))}</b><span>${brl(p.liq)}</span></div><div class="l2"><span>${E.PTYPES[p.type] || p.type} · ${p.reembolso || !p.q ? 'reembolso (ações alugadas)' : qty(p.q) + ' cotas'}</span><span>${p.pag ? fd(p.pag) : 'sem data'}</span></div></a>`;
     v.innerHTML = `<section class="resumo"><div class="kv"><div><small>Últimos 12 meses</small><b>${brl(tot12)}</b><span>${brl(tot12 / 12)} por mês</span></div><div><small>A receber</small><b>${brl(totF)}</b><span>${futuros.length} provento(s)</span></div></div></section>
       <section class="card"><h3>Por mês</h3><div class="int" id="int-p"></div><div id="ch-p" class="ch"></div></section>
       <section class="card"><h3>A receber</h3>${futuros.map(linha).join('') || '<p class="nota">Nenhum provento anunciado.</p>'}</section>
@@ -251,7 +255,7 @@
     $('#titulo').textContent = 'Patrimônio';
     const data = E.monthlySeries({ ...S, transactions: TX.filter((t) => t.type !== 'AMORT') }, {});
     const t = totais();
-    v.innerHTML = `<section class="resumo"><div class="big"><small>Patrimônio</small><b>${brl(t.val)}</b><span class="${cls(t.val - t.custo)}">${brl(t.val - t.custo)} sobre o aplicado</span></div></section>
+    v.innerHTML = `<section class="resumo"><div class="big"><small>Patrimônio</small><b>${brl(t.val + t.caixa)}</b><span class="${cls(t.val - t.custo)}">${brl(t.val - t.custo)} sobre o aplicado</span>${t.caixa ? `<span>inclui caixa de ${brl(t.caixa)}</span>` : ''}</div></section>
       <section class="card"><h3>Patrimônio × valor aplicado</h3><div class="int" id="int-t"></div><div id="ch-t" class="ch"></div></section>
       <p class="nota">${quando()}</p>`;
     const c = chart($('#ch-t'), {});
