@@ -58,17 +58,29 @@
 
   // ---------- telas ----------
   const PAGES = { carteira: pageCarteira, proventos: pageProventos, rentabilidade: pageRentabilidade, patrimonio: pagePatrimonio, ir: pageIR };
-  let charts = [];
+  // Gráficos reaproveitados enquanto a tela é a mesma: ao marcar uma caixa ou trocar o intervalo, o gráfico de
+  // mesmo id volta ao lugar e só recebe os dados novos; as séries entram e saem e a escala se ajusta com animação.
+  // TROCA substitui as séries (as de mesmo nome são atualizadas) e mantém o resto, como a legenda desligada.
+  const TROCA = { replaceMerge: ['series', 'tooltip', 'dataZoom', 'visualMap', 'graphic'] };
+  let charts = [], vivos = {}, tela = '';
   function chart(el, opt) {
+    const k = tela + '|' + el.id, vivo = el.id && vivos[k];
+    if (vivo && !vivo.c.isDisposed()) {
+      if (vivo.el !== el) el.replaceWith(vivo.el);
+      requestAnimationFrame(() => vivo.c.resize());
+      return vivo.c;
+    }
     const c = echarts.init(el, null, { renderer: 'canvas' });
+    if (el.id) vivos[k] = { c, el };
     c.setOption(Object.assign({ textStyle: { fontFamily: 'inherit', color: css('--muted') }, grid: { left: 48, right: 12, top: 16, bottom: 46 },
       tooltip: { trigger: 'axis', confine: true, backgroundColor: css('--card'), borderColor: css('--line'), textStyle: { color: css('--ink') } } }, opt));
     charts.push(c); return c;
   }
   window.addEventListener('resize', () => charts.forEach((c) => c.resize()));
   function route() {
-    charts.forEach((c) => c.dispose()); charts = [];
     const [pg, arg] = (location.hash.slice(1) || 'carteira').split('/');
+    // outra tela: descarta os gráficos; a mesma tela redesenhada: eles ficam (ver chart())
+    if (tela !== pg + '/' + (arg || '')) { charts.forEach((c) => c.dispose()); charts = []; vivos = {}; tela = pg + '/' + (arg || ''); }
     $$('.abas a').forEach((a) => a.classList.toggle('on', a.dataset.aba === pg));
     $('#voltar').hidden = pg !== 'ativo';
     const v = $('#view'); v.scrollTop = 0; window.scrollTo(0, 0);
@@ -216,7 +228,7 @@
           { name: 'Preço médio', type: 'line', step: 'end', symbol: 'emptyCircle', symbolSize: 4, data: f(pmH), itemStyle: { color: '#a78bfa' } },
           { name: 'Médio líq. de proventos', type: 'line', step: 'end', symbol: 'emptyCircle', symbolSize: 3.5, data: f(pmL), itemStyle: { color: '#f5b342' } },
           { name: 'Compras', type: 'scatter', symbolSize: 7, data: f(tx.filter((t) => t.type === 'C' && t.p > 0).map((t) => [t.date, t.p])), itemStyle: { color: css('--up') } },
-          { name: 'Vendas', type: 'scatter', symbolSize: 7, data: f(tx.filter((t) => t.type === 'V' && t.p > 0).map((t) => [t.date, t.p])), itemStyle: { color: css('--down') } }] }, true);
+          { name: 'Vendas', type: 'scatter', symbolSize: 7, data: f(tx.filter((t) => t.type === 'V' && t.p > 0).map((t) => [t.date, t.p])), itemStyle: { color: css('--down') } }] }, TROCA);
     };
     intervalo($('#int-a'), desenha); desenha('tudo');
   }
@@ -250,7 +262,7 @@
       c.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, xAxis: { type: 'category', data: meses.map((m) => m.slice(5) + '/' + m.slice(2, 4)) }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => (x >= 1000 ? x / 1000 + 'k' : x) } },
         tooltip: { valueFormatter: (x) => brl(x) },
         series: [...cats.map((k) => ({ name: E.CATS[k] || k, type: 'bar', stack: 'p', itemStyle: { color: catColor(k) }, data: meses.map((m) => +S.proventos.filter((p) => p.status === 'pago' && catOf(p.code) === k && (p.pag || '').startsWith(m)).reduce((a, p) => a + p.liq, 0).toFixed(2)) })),
-          ...(vp ? [{ name: 'A receber', type: 'bar', stack: 'p', itemStyle: { color: css('--line') }, data: meses.map((m) => +S.proventos.filter((p) => p.status !== 'pago' && (p.pag || '').startsWith(m)).reduce((a, p) => a + (p.liq || 0), 0).toFixed(2)) }] : [])] }, true);
+          ...(vp ? [{ name: 'A receber', type: 'bar', stack: 'p', itemStyle: { color: css('--line') }, data: meses.map((m) => +S.proventos.filter((p) => p.status !== 'pago' && (p.pag || '').startsWith(m)).reduce((a, p) => a + (p.liq || 0), 0).toFixed(2)) }] : [])] }, TROCA);
     };
     intervalo($('#int-p'), desenha, '12'); desenha('12');
   }
@@ -300,7 +312,7 @@
         ch.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, xAxis: { type: 'time' }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => x + '%' } },
           tooltip: { valueFormatter: (x) => (x == null ? '-' : x.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + ' %') },
           series: [{ name: 'Carteira', type: 'line', showSymbol: false, data: P.map(([d, c]) => [d, +((c / c0 - 1) * 100).toFixed(2)]), itemStyle: { color: '#f5b342' }, areaStyle: { opacity: 0.1 } },
-            ...(f0 ? [{ name: 'CDI', type: 'line', showSymbol: false, data: P.map(([d]) => { const f = cdi(d); return [d, f ? +((f / f0 - 1) * 100).toFixed(2) : null]; }), itemStyle: { color: '#00b4d8' } }] : [])] }, true);
+            ...(f0 ? [{ name: 'CDI', type: 'line', showSymbol: false, data: P.map(([d]) => { const f = cdi(d); return [d, f ? +((f / f0 - 1) * 100).toFixed(2) : null]; }), itemStyle: { color: '#00b4d8' } }] : [])] }, TROCA);
       };
       intervalo($('#int-r'), desenha, '12'); desenha('12');
     };
@@ -320,7 +332,7 @@
       c.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, xAxis: { type: 'category', data: D.map((m) => m.ym.slice(5) + '/' + m.ym.slice(2, 4)) }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => (x >= 1000 ? x / 1000 + 'k' : x) } },
         tooltip: { valueFormatter: (x) => brl(x) },
         series: [{ name: 'Patrimônio', type: 'line', symbol: 'emptyCircle', symbolSize: 4, areaStyle: { opacity: 0.12 }, data: D.map((m) => Math.round(m.value)), itemStyle: { color: css('--accent') } },
-          { name: 'Valor aplicado', type: 'line', symbol: 'emptyCircle', symbolSize: 4, data: D.map((m) => Math.round(Object.values(m.invCat || {}).reduce((a, x) => a + x, 0))), itemStyle: { color: '#a78bfa' } }] }, true);
+          { name: 'Valor aplicado', type: 'line', symbol: 'emptyCircle', symbolSize: 4, data: D.map((m) => Math.round(Object.values(m.invCat || {}).reduce((a, x) => a + x, 0))), itemStyle: { color: '#a78bfa' } }] }, TROCA);
     };
     intervalo($('#int-t'), desenha, '24'); desenha('24');
   }
