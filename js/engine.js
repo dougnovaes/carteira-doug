@@ -659,6 +659,86 @@
   };
   function fmtD(d) { return d ? d.split('-').reverse().join('/') : ''; }
 
+  // ---------- TIR (retorno ponderado pelo dinheiro): a mesma conta no computador e no celular ----------
+  // Fator do CDI acumulado até a data, a partir da série diária do Banco Central ([data, taxa do dia]).
+  E.fatorCDI = function (daily) {
+    if (!daily || !daily.length) return null;
+    const ds = [], ac = []; let a = 1; for (const [d, r] of daily) { a *= 1 + r; ds.push(d); ac.push(a); }
+    return (d) => { if (d < ds[0]) return null; let lo = 0, hi = ds.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (ds[m] <= d) lo = m; else hi = m - 1; } return ac[lo]; };
+  };
+  // TIR de um conjunto de fluxos {d, v}: desde o início (meses = 0) ou numa janela, em que o valor de mercado no
+  // início da janela entra como se fosse um aporte naquela data. Compara com o mesmo dinheiro aplicado no CDI.
+  E.tirJanela = function (fl, valorHoje, meses, valorInicio, cdi) {
+    const hoje = E.today();
+    let f = fl, ini = null;
+    if (meses) {
+      if (valorInicio == null) return null;
+      ini = valorInicio.date;
+      f = fl.filter((x) => x.d > ini);
+      if (valorInicio.value > 0) f = [{ d: ini, v: -valorInicio.value }, ...f];
+    }
+    if (!f.length) return null;
+    const pares = [...f.map((x) => [x.d, x.v]), ...(valorHoje > 0 ? [[hoje, valorHoje]] : [])];
+    const tir = E.xirr(pares);
+    const resultado = pares.reduce((a, x) => a + x[1], 0);
+    let noCDI = null, tirCDI = null;
+    if (cdi) {
+      const fh = cdi(hoje); let ok = fh != null, fv = 0;
+      for (const x of f) { const f0 = cdi(x.d); if (f0 == null) { ok = false; break; } fv += -x.v * fh / f0; }
+      if (ok) { noCDI = fv; tirCDI = E.xirr([...f.map((x) => [x.d, x.v]), [hoje, fv]]); }
+    }
+    return { tir, resultado, noCDI, tirCDI, desde: ini || f[0].d };
+  };
+  // TIR da carteira, por categoria e por ativo.
+  // Fluxos reais: compras e subscrições saem; vendas (líquidas de taxas e IRRF), resgates, amortizações e proventos
+  // creditados entram; DARFs pagos saem (só na visão de todas as corretoras); o valor de hoje entra no fim.
+  // o = { valorHoje: {código: valor de mercado hoje}, series: E.monthlySeries(...), cdi: E.fatorCDI(...),
+  //       broker, encerradas }. Com encerradas = false, só entram os ativos em carteira hoje (e os DARFs ficam de
+  // fora, porque vêm de vendas); o valor no início das janelas passa a ser o desses ativos no fim do mês.
+  E.tirResumo = function (state, txs, o = {}) {
+    const hoje = E.today(), b = o.broker || null, ser = o.series || [], cdi = o.cdi || null, vh = o.valorHoje || {};
+    const comEnc = o.encerradas !== false, aberta = (c) => (vh[c] || 0) > 1e-9;
+    const catDe = (c) => (state.assets[c] || {}).cat || 'acao';
+    let fl = [];
+    for (const t of txs) {
+      if (b && t.broker !== b) continue;
+      if (t.type === 'C' || t.type === 'SUB') fl.push({ d: t.date, v: -((t.v || 0) + (t.fees || 0)), cat: catDe(t.code), code: t.code });
+      else if (t.type === 'V') fl.push({ d: t.date, v: (t.v || 0) - (t.fees || 0) - (t.irrf || 0), cat: catDe(t.code), code: t.code });
+    }
+    for (const x of state.proventos || []) {
+      if (x.status !== 'pago' || !x.pag || x.pag > hoje || (b && x.broker !== b)) continue;
+      fl.push({ d: x.pag, v: x.liq || 0, cat: catDe(x.code), code: x.code });
+    }
+    if (!b && comEnc) for (const [ym, d] of Object.entries((state.settings || {}).darfs || {})) if (d && d.data && d.valor > 0) fl.push({ d: d.data, v: -d.valor, cat: 'ir', ym });
+    fl = fl.filter((x) => x.v && isFinite(x.v) && (comEnc || x.cat === 'ir' || aberta(x.code))).sort((a, c) => (a.d < c.d ? -1 : 1));
+    const alvo = (m) => { const d = new Date(hoje + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() - m); return d.toISOString().slice(0, 10); };
+    // início da janela: carteira toda com todas as posições → patrimônio diário exato; nos demais casos, o último fim
+    // de mês até a data (a janela fica com até um mês a mais)
+    const inicio = (m, cat, code) => {
+      const a = alvo(m);
+      if (!cat && !code && comEnc && ser.daily && ser.daily.length && ser.daily[0][0] <= a) { const x = ser.daily.filter((y) => y[0] <= a).pop(); return { date: x[0], value: x[2] }; }
+      const x = ser.filter((y) => y.date <= a).pop(); if (!x) return null;
+      const ba = x.byAsset || {};
+      const value = code ? ba[code] || 0
+        : !comEnc ? Object.keys(ba).filter((c) => aberta(c) && (!cat || catDe(c) === cat)).reduce((s, c) => s + ba[c], 0)
+        : cat ? (x.byCat || {})[cat] || 0 : x.value;
+      return { date: x.date, value };
+    };
+    const resumo = (fc, v, cat, code) => ({ valor: v, aportes: -fc.filter((x) => x.v < 0).reduce((a, x) => a + x.v, 0), retiradas: fc.filter((x) => x.v > 0).reduce((a, x) => a + x.v, 0), t0: E.tirJanela(fc, v, 0, null, cdi), t12: E.tirJanela(fc, v, 12, inicio(12, cat, code), cdi) });
+    const total = Object.values(vh).reduce((a, v) => a + (v || 0), 0);
+    const tot = {}; for (const m of [0, 12, 24]) tot[m] = E.tirJanela(fl, total, m, m ? inicio(m) : null, cdi);
+    const cats = {};
+    for (const c of new Set(fl.filter((x) => x.cat !== 'ir').map((x) => x.cat))) {
+      const fc = fl.filter((x) => x.cat === c);
+      const vc = Object.keys(vh).filter((k) => catDe(k) === c).reduce((a, k) => a + vh[k], 0);
+      cats[c] = resumo(fc, vc, c);
+      cats[c].ativos = {};
+      for (const code of new Set(fc.map((x) => x.code))) cats[c].ativos[code] = { ...resumo(fc.filter((x) => x.code === code), vh[code] || 0, c, code), aberta: aberta(code) };
+    }
+    const irF = fl.filter((x) => x.cat === 'ir');
+    return { tot, cats, ir: -irF.reduce((a, x) => a + x.v, 0), nIR: irF.length, temCDI: !!cdi, encerradas: comEnc };
+  };
+
   root.Engine = E;
   if (typeof module !== 'undefined') module.exports = E;
 })(typeof window !== 'undefined' ? window : globalThis);

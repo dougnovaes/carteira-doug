@@ -53,11 +53,11 @@
       for (const c in COT.recent) mergeDaily(c, COT.recent[c]);
       for (const c in COT.dividends) { S.marketEvents ||= {}; const me = (S.marketEvents[c] ||= { splits: [], dividends: [] }); const m = new Map((me.dividends || []).map((d) => [d.date, d])); COT.dividends[c].forEach((d) => m.set(d.date, d)); me.dividends = [...m.values()].sort((a, b) => (a.date < b.date ? -1 : 1)); }
     }
-    const r = E.positions(TX); POS = r.pos; SALES = r.sales;
+    const r = E.positions(TX); POS = r.pos; SALES = r.sales; serieCache = null; resumoCache = null; tirCache = null;
   }
 
   // ---------- telas ----------
-  const PAGES = { carteira: pageCarteira, proventos: pageProventos, patrimonio: pagePatrimonio, ir: pageIR };
+  const PAGES = { carteira: pageCarteira, proventos: pageProventos, rentabilidade: pageRentabilidade, patrimonio: pagePatrimonio, ir: pageIR };
   let charts = [];
   function chart(el, opt) {
     const c = echarts.init(el, null, { renderer: 'canvas' });
@@ -102,28 +102,25 @@
     return { val, custo, dia, ult, caixa: caixa() };
   }
 
-  // TIR da carteira: compras e subscrições saem; vendas (líquidas de taxas e IRRF), resgates, amortizações e
-  // proventos creditados entram; DARFs pagos saem; o valor de hoje entra no fim. Mesmo cálculo da extensão.
-  let tirCache = null;
-  function tirCarteira(valorHoje) {
-    if (tirCache && tirCache.v === valorHoje) return tirCache.r;
-    const hoje = E.today(), fl = [];
-    for (const t of TX) {
-      if (t.type === 'C' || t.type === 'SUB') fl.push([t.date, -((t.v || 0) + (t.fees || 0))]);
-      else if (t.type === 'V') fl.push([t.date, (t.v || 0) - (t.fees || 0) - (t.irrf || 0)]);
-    }
-    for (const x of S.proventos) if (x.status === 'pago' && x.pag && x.pag <= hoje && x.liq) fl.push([x.pag, x.liq]);
-    for (const d of Object.values(S.settings.darfs || {})) if (d && d.data && d.valor > 0) fl.push([d.data, -d.valor]);
-    const r = { total: E.xirr([...fl, [hoje, valorHoje]]), m12: null };
-    try {
-      const ser = E.monthlySeries({ ...S, transactions: TX.filter((t) => t.type !== 'AMORT') }, {});
-      const a = new Date(hoje + 'T12:00:00Z'); a.setUTCMonth(a.getUTCMonth() - 12); const alvo = a.toISOString().slice(0, 10);
-      const x = (ser.daily || []).filter((y) => y[0] <= alvo).pop();
-      if (x && x[2] > 0) r.m12 = E.xirr([[x[0], -x[2]], ...fl.filter((f) => f[0] > x[0]), [hoje, valorHoje]]);
-    } catch (e) { /* sem histórico suficiente */ }
-    tirCache = { v: valorHoje, r };
+  // Caixas "Ver encerradas" e "Ver provisionados": desmarcadas por padrão, guardadas no aparelho (mesmas chaves do PC)
+  const pref = (k) => localStorage.getItem(k) === '1';
+  const caixaHtml = (k, txt) => `<label class="chk"><input type="checkbox" data-pref="${k}" ${pref(k) ? 'checked' : ''}> ${txt}</label>`;
+  const ligaCaixas = (el, redesenha) => $$('input[data-pref]', el).forEach((i) => (i.onchange = () => { localStorage.setItem(i.dataset.pref, i.checked ? '1' : '0'); resumoCache = null; redesenha(); }));
+  let serieCache = null;
+  const serie = () => (serieCache ||= E.monthlySeries({ ...S, transactions: TX.filter((t) => t.type !== 'AMORT') }, {}));
+  const valoresHoje = () => { const o = {}; for (const c in POS) { const p = POS[c]; if (p.q > 1e-9) o[c] = p.q * (preco(c) ?? p.pm); } return o; };
+  const cdiF = () => E.fatorCDI((S.bench && S.bench.daily && S.bench.daily.CDI) || []);
+  // TIR da carteira, por categoria e por ativo: E.tirResumo, a mesma conta do computador
+  let resumoCache = null;
+  function tirResumo() {
+    const enc = pref('cd-ver-encerradas');
+    if (resumoCache && resumoCache.enc === enc) return resumoCache.r;
+    let r; try { r = E.tirResumo(S, TX, { valorHoje: valoresHoje(), series: serie(), cdi: cdiF(), encerradas: enc }); } catch (e) { r = { tot: {}, cats: {}, encerradas: enc }; }
+    resumoCache = { enc, r };
     return r;
   }
+
+  let tirCache = null;
 
   function pageCarteira(v) {
     $('#titulo').textContent = 'Carteira';
@@ -139,7 +136,7 @@
         <section class="resumo">
           <div class="big"><small>Patrimônio</small><b>${brl(t.val + t.caixa)}</b><span class="${cls(t.dia)}">${!t.ult || t.ult === E.today() ? 'hoje' : 'em ' + fd(t.ult)} ${t.dia >= 0 ? '▲' : '▼'} ${brl(t.dia)}</span>${t.caixa ? `<span>inclui caixa de ${brl(t.caixa)}</span>` : ''}</div>
           <div class="kv"><div><small>Valor aplicado</small><b>${brl(t.custo)}</b></div><div><small>Lucro não realizado</small><b class="${cls(t.val - t.custo)}">${brl(t.val - t.custo)}</b><span class="${cls(t.val - t.custo)}">${pct(t.val / t.custo - 1)}</span></div></div>
-          ${(() => { const r = tirCarteira(t.val); return `<div class="kv"><div><small>TIR desde o início</small><b class="${cls(r.total)}">${pct(r.total)}</b><span>ao ano</span></div><div><small>TIR 12 meses</small><b class="${cls(r.m12)}">${pct(r.m12)}</b><span>ao ano</span></div></div>`; })()}
+          ${(() => { const R = tirResumo(), a = R.tot[0] && R.tot[0].tir, b = R.tot[12] && R.tot[12].tir, nt = R.encerradas ? 'ao ano' : 'ao ano · sem encerradas'; return `<a class="kv" href="#rentabilidade"><div><small>TIR desde o início</small><b class="${cls(a)}">${pct(a)}</b><span>${nt}</span></div><div><small>TIR 12 meses</small><b class="${cls(b)}">${pct(b)}</b><span>${nt}</span></div></a>`; })()}
           <div class="barra">${ordem.map((k) => { const s = cats[k].reduce((a, c) => a + valC(c), 0); return `<i style="width:${(s / t.val) * 100}%;background:${catColor(k)}" title="${E.CATS[k] || k}"></i>`; }).join('')}</div>
         </section>
         <div class="ordenar">Ordenar por <select id="ord">${Object.entries({ valor: 'valor', dia: 'variação do dia', res: 'resultado', nome: 'nome' }).map(([k, n]) => `<option value="${k}" ${k === ord ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
@@ -186,7 +183,7 @@
     if (p.q > 1e-9) fl.push([E.today(), value]);
     const tir = E.xirr(fl), ganho = fl.reduce((a, x) => a + x[1], 0);
     const provTot = provs.reduce((a, x) => a + x.liq, 0);
-    const aRec = S.proventos.filter((x) => x.code === code && x.status !== 'pago').sort((a, b) => ((a.pag || '9') < (b.pag || '9') ? -1 : 1));
+    const aRec = S.proventos.filter((x) => x.code === code && x.status !== 'pago' && pref('cd-ver-provisionados')).sort((a, b) => ((a.pag || '9') < (b.pag || '9') ? -1 : 1));
     // se vender hoje
     let saida = '';
     if (p.q > 1e-9 && px) {
@@ -233,22 +230,81 @@
     const futuros = S.proventos.filter((p) => p.status !== 'pago').sort((a, b) => ((a.pag || '9') < (b.pag || '9') ? -1 : 1));
     const totF = st.provisionado;
     const recentes = pagos.filter((p) => p.pag <= hoje).sort((a, b) => (a.pag < b.pag ? 1 : -1)).slice(0, 40);
+    const vp = pref('cd-ver-provisionados');
     const linha = (p) => `<a class="linha" href="#ativo/${encodeURIComponent(p.code)}"><div class="l1"><b>${esc(rot(p.code))}</b><span>${brl(p.liq)}</span></div><div class="l2"><span>${E.PTYPES[p.type] || p.type} · ${p.reembolso || !p.q ? 'reembolso (ações alugadas)' : qty(p.q) + ' cotas'}</span><span>${p.pag ? fd(p.pag) : 'sem data'}</span></div></a>`;
-    v.innerHTML = `<section class="resumo"><div class="kv"><div><small>Últimos 12 meses</small><b>${brl(tot12)}</b><span>${brl(tot12 / 12)} por mês</span></div><div><small>A receber</small><b>${brl(totF)}</b><span>${futuros.length} provento(s)</span></div></div></section>
+    // a receber agrupado por mês de pagamento, com o subtotal de cada mês
+    const nomeMes = (ym) => { if (!ym) return 'Sem data de pagamento'; const t = new Date(ym + '-15T12:00:00').toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }); return t.charAt(0).toUpperCase() + t.slice(1); };
+    const grupos = {}; for (const p of futuros) (grupos[(p.pag || '').slice(0, 7)] ||= []).push(p);
+    const porMes = Object.keys(grupos).sort((a, b) => (a || '9') < (b || '9') ? -1 : 1).map((ym) => `<div class="grupo"><span>${nomeMes(ym)}</span><b>${brl(grupos[ym].reduce((a, p) => a + (p.liq || 0), 0))}</b></div>${grupos[ym].map(linha).join('')}`).join('');
+    v.innerHTML = `<section class="resumo"><div class="kv"><div><small>Últimos 12 meses</small><b>${brl(tot12)}</b><span>${brl(tot12 / 12)} por mês</span></div>${vp ? `<div><small>A receber</small><b>${brl(totF)}</b><span>${futuros.length} provento(s)</span></div>` : `<div><small>Total recebido</small><b>${brl(st.total)}</b><span>desde o início</span></div>`}</div>
+        <div class="caixas">${caixaHtml('cd-ver-provisionados', 'Ver provisionados')}</div></section>
       <section class="card"><h3>Por mês</h3><div class="int" id="int-p"></div><div id="ch-p" class="ch"></div></section>
-      <section class="card"><h3>A receber</h3>${futuros.map(linha).join('') || '<p class="nota">Nenhum provento anunciado.</p>'}</section>
+      ${vp ? `<section class="card"><h3>A receber, por mês</h3>${porMes || '<p class="nota">Nenhum provento anunciado.</p>'}</section>` : ''}
       <section class="card"><h3>Recebidos recentemente</h3>${recentes.map(linha).join('')}</section>`;
+    ligaCaixas(v, () => pageProventos(v));
     const c = chart($('#ch-p'), {});
     const desenha = (k) => {
       const n = k === 'tudo' ? 1000 : +k, de = E.addMonths(hoje.slice(0, 7), -n + 1);
-      const meses = []; for (let m = S.proventos.reduce((a, p) => (p.pag && p.pag < a ? p.pag : a), hoje).slice(0, 7); m <= E.addMonths(hoje.slice(0, 7), 3); m = E.addMonths(m, 1)) if (m >= de) meses.push(m);
+      const meses = []; for (let m = S.proventos.reduce((a, p) => (p.pag && p.pag < a ? p.pag : a), hoje).slice(0, 7); m <= E.addMonths(hoje.slice(0, 7), vp ? 3 : 0); m = E.addMonths(m, 1)) if (m >= de) meses.push(m);
       const cats = [...new Set(S.proventos.map((p) => catOf(p.code)))];
       c.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, xAxis: { type: 'category', data: meses.map((m) => m.slice(5) + '/' + m.slice(2, 4)) }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => (x >= 1000 ? x / 1000 + 'k' : x) } },
         tooltip: { valueFormatter: (x) => brl(x) },
         series: [...cats.map((k) => ({ name: E.CATS[k] || k, type: 'bar', stack: 'p', itemStyle: { color: catColor(k) }, data: meses.map((m) => +S.proventos.filter((p) => p.status === 'pago' && catOf(p.code) === k && (p.pag || '').startsWith(m)).reduce((a, p) => a + p.liq, 0).toFixed(2)) })),
-          { name: 'A receber', type: 'bar', stack: 'p', itemStyle: { color: css('--line') }, data: meses.map((m) => +S.proventos.filter((p) => p.status !== 'pago' && (p.pag || '').startsWith(m)).reduce((a, p) => a + (p.liq || 0), 0).toFixed(2)) }] }, true);
+          ...(vp ? [{ name: 'A receber', type: 'bar', stack: 'p', itemStyle: { color: css('--line') }, data: meses.map((m) => +S.proventos.filter((p) => p.status !== 'pago' && (p.pag || '').startsWith(m)).reduce((a, p) => a + (p.liq || 0), 0).toFixed(2)) }] : [])] }, true);
     };
     intervalo($('#int-p'), desenha, '12'); desenha('12');
+  }
+
+  function pageRentabilidade(v) {
+    $('#titulo').textContent = 'Rentabilidade';
+    const ser = serie(), cdi = cdiF(), hoje = E.today();
+    if (!ser.length) { v.innerHTML = '<p class="nota">Sem transações.</p>'; return; }
+    const acc = ser[ser.length - 1].acc;
+    const accAt = (m) => { const i = ser.length - 1 - m; return i < 0 ? null : (1 + acc) / (1 + ser[i].acc) - 1; };
+    const cdiAt = (m) => { if (!cdi) return null; const i = ser.length - 1 - m; const d0 = i < 0 ? null : ser[i].date; const a = d0 && cdi(d0), b = cdi(hoje); return a && b ? b / a - 1 : null; };
+    const cdi0 = (() => { if (!cdi) return null; const a = cdi(ser[0].date), b = cdi(hoje); return a && b ? b / a - 1 : null; })();
+    const draw = () => {
+      const R = tirResumo(), T = R.tot;
+      const tirB = (t) => (t && t.tir != null ? `<b class="${cls(t.tir)}">${pct(t.tir)}</b>` : '<b>-</b>');
+      const cdiS = (t) => (t && t.tirCDI != null ? `CDI: ${pct(t.tirCDI)}` : 'ao ano');
+      const cats = Object.entries(R.cats).sort((a, b) => b[1].valor - a[1].valor);
+      const abertos = JSON.parse(sessionStorage.getItem('cd-rt-abertas') || '{}');
+      v.innerHTML = `
+        <section class="resumo">
+          <div class="big"><small>Rentabilidade acumulada</small><b class="${cls(acc)}">${pct(acc)}</b><span>desde ${ser[0].ym.slice(5)}/${ser[0].ym.slice(0, 4)} · sistema de cotas${cdi0 != null ? ` · CDI ${pct(cdi0)}` : ''}</span></div>
+          <div class="kv k3">${[6, 12, 24].map((m) => `<div><small>${m} meses</small><b class="${cls(accAt(m))}">${pct(accAt(m))}</b><span>${cdiAt(m) != null ? 'CDI ' + pct(cdiAt(m)) : ''}</span></div>`).join('')}</div>
+        </section>
+        <section class="card"><h3>Carteira × CDI</h3><div class="int" id="int-r"></div><div id="ch-r" class="ch"></div>${cdi ? '' : '<p class="nota">Carregue os índices na extensão do computador para comparar com o CDI.</p>'}</section>
+        <section class="card"><h3>TIR <span class="h3-dir">${caixaHtml('cd-ver-encerradas', 'Ver encerradas')}</span></h3>
+          <div class="kv k3 pad">${[[0, 'Desde o início'], [12, '12 meses'], [24, '24 meses']].map(([m, l]) => `<div><small>${l}</small>${tirB(T[m])}<span>${cdiS(T[m])}</span></div>`).join('')}</div>
+          ${cats.map(([c, x]) => {
+            const at = Object.entries(x.ativos || {}).sort((a, b) => (b[1].aberta - a[1].aberta) || (b[1].valor - a[1].valor));
+            const nAb = at.filter(([, y]) => y.aberta).length, nEnc = at.length - nAb;
+            return `<details class="tircat" data-c="${c}" ${abertos[c] ? 'open' : ''}><summary style="border-color:${catColor(c)}"><span class="nm"><b>${E.CATS[c] || c}</b><small>${nAb} ${nAb === 1 ? 'ativo' : 'ativos'}${nEnc ? ` · ${nEnc} ${nEnc === 1 ? 'encerrado' : 'encerrados'}` : ''}</small></span>
+              <span class="tv">${tirB(x.t0)}<small>12m ${x.t12 && x.t12.tir != null ? `<em class="${cls(x.t12.tir)}">${pct(x.t12.tir)}</em>` : '-'}</small></span></summary>
+              <div class="tirsub"><span>Valor hoje ${brl(x.valor)}</span><span>Resultado <b class="${cls(x.t0 && x.t0.resultado)}">${brl(x.t0 && x.t0.resultado)}</b></span><span>CDI no mesmo fluxo ${x.t0 && x.t0.tirCDI != null ? pct(x.t0.tirCDI) : '-'}</span></div>
+              ${at.map(([code, y]) => `<a class="linha${y.aberta ? '' : ' enc'}" href="#ativo/${encodeURIComponent(code)}"><div class="l1"><b>${esc(rot(code))}</b><span>${y.t0 && y.t0.tir != null ? `<b class="${cls(y.t0.tir)}">${pct(y.t0.tir)}</b>` : '-'}</span></div>
+                <div class="l2"><span>${y.aberta ? brl(y.valor) : 'encerrada'} · resultado <em class="${cls(y.t0 && y.t0.resultado)}">${brl(y.t0 && y.t0.resultado)}</em></span><span>12m ${y.t12 && y.t12.tir != null ? `<em class="${cls(y.t12.tir)}">${pct(y.t12.tir)}</em>` : '-'}</span></div></a>`).join('')}
+            </details>`; }).join('')}
+          <p class="nota">TIR: quanto o dinheiro rendeu ao ano, com as datas e os valores reais de compras, vendas e proventos, mais o valor de hoje. ${R.encerradas ? 'Inclui as posições encerradas e os DARFs pagos.' : 'Só os ativos em carteira hoje; marque “Ver encerradas” para a TIR completa (com os DARFs).'}</p></section>
+        <p class="nota">${quando()}</p>`;
+      ligaCaixas(v, draw);
+      $$('details.tircat', v).forEach((d) => d.addEventListener('toggle', () => { const o = JSON.parse(sessionStorage.getItem('cd-rt-abertas') || '{}'); o[d.dataset.c] = d.open; sessionStorage.setItem('cd-rt-abertas', JSON.stringify(o)); }));
+      // gráfico: cota diária da carteira × CDI acumulado, ambos em % desde o início do intervalo
+      const daily = ser.daily && ser.daily.length ? ser.daily : ser.map((m) => [m.date, 1 + m.acc]);
+      const ch = chart($('#ch-r'), {});
+      const desenha = (k) => {
+        const d0 = desde(k); const D = daily.filter(([d]) => !d0 || d >= d0); if (!D.length) return;
+        const c0 = D[0][1], f0 = cdi && cdi(D[0][0]);
+        const step = Math.max(1, Math.floor(D.length / 400)), P = D.filter((x, i) => i % step === 0 || i === D.length - 1);
+        ch.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, xAxis: { type: 'time' }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => x + '%' } },
+          tooltip: { valueFormatter: (x) => (x == null ? '-' : x.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + ' %') },
+          series: [{ name: 'Carteira', type: 'line', showSymbol: false, data: P.map(([d, c]) => [d, +((c / c0 - 1) * 100).toFixed(2)]), itemStyle: { color: '#f5b342' }, areaStyle: { opacity: 0.1 } },
+            ...(f0 ? [{ name: 'CDI', type: 'line', showSymbol: false, data: P.map(([d]) => { const f = cdi(d); return [d, f ? +((f / f0 - 1) * 100).toFixed(2) : null]; }), itemStyle: { color: '#00b4d8' } }] : [])] }, true);
+      };
+      intervalo($('#int-r'), desenha, '12'); desenha('12');
+    };
+    draw();
   }
 
   function pagePatrimonio(v) {
