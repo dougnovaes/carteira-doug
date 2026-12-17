@@ -51,8 +51,14 @@
     if (COT) {
       for (const c in COT.quotes) { const q = COT.quotes[c], o = S.quotes[c]; if (!o || !o.date || (q.date && q.date >= o.date)) S.quotes[c] = q; }
       for (const c in COT.recent) mergeDaily(c, COT.recent[c]);
+      // proventos anunciados na B3 (Empresas Listadas), cruzados com as posições, como na extensão
+      if (Array.isArray(COT.anuncios) && COT.anuncios.length) {
+        try { const r = E.aplicaAnuncios(S, TX, COT.anuncios); const ids = new Set(S.proventos.map((p) => p.id)); r.novos.forEach((p) => { if (!ids.has(p.id)) S.proventos.push(p); }); r.ajustes.forEach((x) => (x.p.dataCom = x.dataCom)); } catch (e) { /* segue sem os anúncios */ }
+      }
       for (const c in COT.dividends) { S.marketEvents ||= {}; const me = (S.marketEvents[c] ||= { splits: [], dividends: [] }); const m = new Map((me.dividends || []).map((d) => [d.date, d])); COT.dividends[c].forEach((d) => m.set(d.date, d)); me.dividends = [...m.values()].sort((a, b) => (a.date < b.date ? -1 : 1)); }
     }
+    // pagamento que já chegou: pago "a confirmar", como na extensão (a B3 confirma depois)
+    E.presumePagos(S.proventos);
     const r = E.positions(TX); POS = r.pos; SALES = r.sales; serieCache = null; resumoCache = null; tirCache = null;
   }
 
@@ -247,7 +253,7 @@
     const totF = st.provisionado;
     const recentes = pagos.filter((p) => p.pag <= hoje).sort((a, b) => (a.pag < b.pag ? 1 : -1)).slice(0, 40);
     const vp = pref('cd-ver-provisionados');
-    const linha = (p) => `<a class="linha" href="#ativo/${encodeURIComponent(p.code)}"><div class="l1"><b>${esc(rot(p.code))}</b><span>${brl(p.liq)}</span></div><div class="l2"><span>${E.PTYPES[p.type] || p.type} · ${p.reembolso || !p.q ? 'reembolso (ações alugadas)' : qty(p.q) + ' cotas'}</span><span>${p.pag ? fd(p.pag) : 'sem data'}</span></div></a>`;
+    const linha = (p) => `<a class="linha" href="#ativo/${encodeURIComponent(p.code)}"><div class="l1"><b>${esc(rot(p.code))}</b><span>${brl(p.liq)}</span></div><div class="l2"><span>${E.PTYPES[p.type] || p.type} · ${p.reembolso || !p.q ? 'reembolso (ações alugadas)' : qty(p.q) + ' cotas'}</span><span>${p.pag ? fd(p.pag) : 'sem data'}${p.presumido ? ' · a confirmar' : ''}</span></div></a>`;
     // a receber agrupado por mês de pagamento, com o subtotal de cada mês
     const nomeMes = (ym) => { if (!ym) return 'Sem data de pagamento'; const t = new Date(ym + '-15T12:00:00').toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }); return t.charAt(0).toUpperCase() + t.slice(1); };
     const grupos = {}; for (const p of futuros) (grupos[(p.pag || '').slice(0, 7)] ||= []).push(p);
