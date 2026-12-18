@@ -243,38 +243,108 @@
     intervalo($('#int-a'), desenha); desenha('tudo');
   }
 
+  // botões de escolha (como os de intervalo), com uma opção marcada
+  function seg(el, ops, ini, onChange) {
+    el.innerHTML = ops.map(([k, n]) => `<button data-k="${k}" class="${k === ini ? 'on' : ''}">${n}</button>`).join('');
+    el.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; $$('button', el).forEach((x) => x.classList.toggle('on', x === b)); onChange(b.dataset.k); };
+  }
+  const nomeMes = (ym) => { if (!ym) return 'Sem data de pagamento'; const t = new Date(ym + '-15T12:00:00').toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }); return t.charAt(0).toUpperCase() + t.slice(1); };
+
   function pageProventos(v) {
     $('#titulo').textContent = 'Proventos';
-    const hoje = E.today();
+    const hoje = E.today(), ano = hoje.slice(0, 4), anoAnt = String(+ano - 1);
     // mesmas regras do computador (E.proventosStats): 12 meses contados desde o 1º dia do mês; a receber = provisionados
-    const st = E.proventosStats(S), pagos = S.proventos.filter((p) => p.status === 'pago');
+    const st = E.proventosStats(S), pagos = S.proventos.filter((p) => p.status === 'pago' && p.pag && p.pag <= hoje);
+    const vp = pref('cd-ver-provisionados'), ve = pref('cd-ver-encerradas');
+    const soma = (a) => a.reduce((t, p) => t + (p.liq || 0), 0);
     const tot12 = st.m12;
+    // este ano × o mesmo período do ano passado
+    const ytd = soma(pagos.filter((p) => p.pag.startsWith(ano))), ytdAnt = soma(pagos.filter((p) => p.pag.startsWith(anoAnt) && p.pag.slice(5) <= hoje.slice(5)));
+    const t = totais();
     const futuros = S.proventos.filter((p) => p.status !== 'pago').sort((a, b) => ((a.pag || '9') < (b.pag || '9') ? -1 : 1));
-    const totF = st.provisionado;
-    const recentes = pagos.filter((p) => p.pag <= hoje).sort((a, b) => (a.pag < b.pag ? 1 : -1)).slice(0, 40);
-    const vp = pref('cd-ver-provisionados');
     const linha = (p) => `<a class="linha" href="#ativo/${encodeURIComponent(p.code)}"><div class="l1"><b>${esc(rot(p.code))}</b><span>${brl(p.liq)}</span></div><div class="l2"><span>${E.PTYPES[p.type] || p.type} · ${p.reembolso || !p.q ? 'reembolso (ações alugadas)' : qty(p.q) + ' cotas'}</span><span>${p.pag ? fd(p.pag) : 'sem data'}${p.presumido ? ' · a confirmar' : ''}</span></div></a>`;
-    // a receber agrupado por mês de pagamento, com o subtotal de cada mês
-    const nomeMes = (ym) => { if (!ym) return 'Sem data de pagamento'; const t = new Date(ym + '-15T12:00:00').toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }); return t.charAt(0).toUpperCase() + t.slice(1); };
-    const grupos = {}; for (const p of futuros) (grupos[(p.pag || '').slice(0, 7)] ||= []).push(p);
-    const porMes = Object.keys(grupos).sort((a, b) => (a || '9') < (b || '9') ? -1 : 1).map((ym) => `<div class="grupo"><span>${nomeMes(ym)}</span><b>${brl(grupos[ym].reduce((a, p) => a + (p.liq || 0), 0))}</b></div>${grupos[ym].map(linha).join('')}`).join('');
-    v.innerHTML = `<section class="resumo"><div class="kv"><div><small>Últimos 12 meses</small><b>${brl(tot12)}</b><span>${brl(tot12 / 12)} por mês</span></div>${vp ? `<div><small>A receber</small><b>${brl(totF)}</b><span>${futuros.length} provento(s)</span></div>` : `<div><small>Total recebido</small><b>${brl(st.total)}</b><span>desde o início</span></div>`}</div>
-        <div class="caixas">${caixaHtml('cd-ver-provisionados', 'Ver provisionados')}</div></section>
-      <section class="card"><h3>Por mês</h3><div class="int" id="int-p"></div><div id="ch-p" class="ch"></div></section>
-      ${vp ? `<section class="card"><h3>A receber, por mês</h3>${porMes || '<p class="nota">Nenhum provento anunciado.</p>'}</section>` : ''}
-      <section class="card"><h3>Recebidos recentemente</h3>${recentes.map(linha).join('')}</section>`;
+    const agrupa = (lista) => { const g = {}; for (const p of lista) (g[(p.pag || '').slice(0, 7)] ||= []).push(p); return g; };
+    const gF = agrupa(futuros);
+    const porMesF = Object.keys(gF).sort((a, b) => ((a || '9') < (b || '9') ? -1 : 1)).map((ym) => `<div class="grupo"><span>${nomeMes(ym)}</span><b>${brl(soma(gF[ym]))}</b></div>${gF[ym].map(linha).join('')}`).join('');
+    v.innerHTML = `<section class="resumo">
+        <div class="kv"><div><small>Últimos 12 meses</small><b>${brl(tot12)}</b><span>${brl(tot12 / 12)} por mês</span></div>
+          <div><small>Em ${ano}</small><b>${brl(ytd)}</b><span>${ytdAnt ? `<em class="${cls(ytd - ytdAnt)}">${ytd >= ytdAnt ? '▲' : '▼'} ${pct(ytd / ytdAnt - 1)}</em> sobre ${anoAnt} até ${fd(hoje).slice(0, 5)}` : 'sem base no ano anterior'}</span></div>
+          <div><small>Rendimento 12 meses</small><b>${pct(t.val ? tot12 / t.val : null)}</b><span>sobre o valor de hoje</span></div>
+          <div><small>Sobre o custo</small><b>${pct(t.custo ? tot12 / t.custo : null)}</b><span>yield on cost, 12 meses</span></div>
+          ${vp ? `<div><small>A receber</small><b>${brl(st.provisionado)}</b><span>${futuros.length} provento(s) anunciado(s)</span></div>` : ''}
+          <div><small>Total recebido</small><b>${brl(st.total)}</b><span>desde o início</span></div></div>
+        <div class="caixas">${caixaHtml('cd-ver-provisionados', 'Ver provisionados')}${caixaHtml('cd-ver-encerradas', 'Ver encerradas')}</div></section>
+      <section class="card"><h3>Evolução</h3><div class="int" id="vis-p"></div><div class="int" id="int-p"></div><div id="ch-p" class="ch"></div></section>
+      ${vp ? `<section class="card"><h3>A receber, por mês</h3>${porMesF || '<p class="nota">Nenhum provento anunciado.</p>'}</section>` : ''}
+      <section class="card"><h3>Por ativo</h3><div class="int" id="per-a"></div><div class="int chips" id="cat-a"></div><div id="lista-a"></div></section>
+      <section class="card"><h3>Recebidos</h3><div class="busca"><input id="busca-p" type="search" placeholder="Buscar ativo (ex.: MXRF11)" autocomplete="off"></div><div id="lista-p"></div></section>
+      <p class="nota">${quando()}</p>`;
     ligaCaixas(v, () => pageProventos(v));
+
+    // ---- gráfico: por mês (com intervalo) ou por ano, empilhado por categoria
     const c = chart($('#ch-p'), {});
-    const desenha = (k) => {
-      const n = k === 'tudo' ? 1000 : +k, de = E.addMonths(hoje.slice(0, 7), -n + 1);
-      const meses = []; for (let m = S.proventos.reduce((a, p) => (p.pag && p.pag < a ? p.pag : a), hoje).slice(0, 7); m <= E.addMonths(hoje.slice(0, 7), vp ? 3 : 0); m = E.addMonths(m, 1)) if (m >= de) meses.push(m);
-      const cats = [...new Set(S.proventos.map((p) => catOf(p.code)))];
-      c.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, xAxis: { type: 'category', data: meses.map((m) => m.slice(5) + '/' + m.slice(2, 4)) }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => (x >= 1000 ? x / 1000 + 'k' : x) } },
-        tooltip: { valueFormatter: (x) => brl(x) },
-        series: [...cats.map((k) => ({ name: E.CATS[k] || k, type: 'bar', stack: 'p', itemStyle: { color: catColor(k) }, data: meses.map((m) => +S.proventos.filter((p) => p.status === 'pago' && catOf(p.code) === k && (p.pag || '').startsWith(m)).reduce((a, p) => a + p.liq, 0).toFixed(2)) })),
-          ...(vp ? [{ name: 'A receber', type: 'bar', stack: 'p', itemStyle: { color: css('--line') }, data: meses.map((m) => +S.proventos.filter((p) => p.status !== 'pago' && (p.pag || '').startsWith(m)).reduce((a, p) => a + (p.liq || 0), 0).toFixed(2)) }] : [])] }, TROCA);
+    const cats = [...new Set(S.proventos.map((p) => catOf(p.code)))];
+    let vis = 'mes', intv = '12';
+    const desenha = () => {
+      let rot = [], chaves = [], pre = (p) => (p.pag || '');
+      if (vis === 'ano') {
+        const a0 = (pagos.map((p) => p.pag).sort()[0] || hoje).slice(0, 4);
+        for (let y = +a0; y <= +ano + (vp ? 1 : 0); y++) { chaves.push(String(y)); rot.push(String(y)); }
+      } else {
+        const n = intv === 'tudo' ? 1000 : +intv, de = E.addMonths(hoje.slice(0, 7), -n + 1);
+        for (let m = (pagos.map((p) => p.pag).sort()[0] || hoje).slice(0, 7); m <= E.addMonths(hoje.slice(0, 7), vp ? 3 : 0); m = E.addMonths(m, 1)) if (m >= de) { chaves.push(m); rot.push(m.slice(5) + '/' + m.slice(2, 4)); }
+      }
+      const tot = (lista, k) => +soma(lista.filter((p) => pre(p).startsWith(k))).toFixed(2);
+      $('#int-p').style.display = vis === 'ano' ? 'none' : '';
+      c.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, grid: { left: 44, right: 10, top: 16, bottom: 52 },
+        xAxis: { type: 'category', data: rot }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => (x >= 1000 ? x / 1000 + 'k' : x) } },
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (ps) => `${ps[0].axisValue}<br>${ps.filter((x) => x.value).map((x) => `${x.marker}${x.seriesName}: ${brl(x.value)}`).join('<br>')}<br><b>Total: ${brl(ps.reduce((a, x) => a + (x.value || 0), 0))}</b>` },
+        series: [...cats.map((k) => ({ name: E.CATS[k] || k, type: 'bar', stack: 'p', itemStyle: { color: catColor(k) }, data: chaves.map((m) => tot(pagos.filter((p) => catOf(p.code) === k), m)) })),
+          ...(vp ? [{ name: 'A receber', type: 'bar', stack: 'p', itemStyle: { color: css('--line') }, data: chaves.map((m) => tot(futuros, m)) }] : [])] }, TROCA);
     };
-    intervalo($('#int-p'), desenha, '12'); desenha('12');
+    seg($('#vis-p'), [['mes', 'Por mês'], ['ano', 'Por ano']], vis, (k) => { vis = k; desenha(); });
+    intervalo($('#int-p'), (k) => { intv = k; desenha(); }, intv);
+    desenha();
+
+    // ---- por ativo: total no período, último provento, rendimento sobre o preço de hoje e sobre o custo (12 meses)
+    let per = '12', catF = 'todas';
+    const ini = (m) => E.addMonths(hoje.slice(0, 7), -m + 1) + '-01';
+    const listaA = () => {
+      const de = per === 'tudo' ? '0000' : ini(+per), i12 = ini(12);
+      const at = {};
+      for (const p of pagos) {
+        const a = (at[p.code] ||= { code: p.code, tot: 0, t12: 0, ult: null });
+        if (p.pag >= de) a.tot += p.liq || 0;
+        if (p.pag >= i12) a.t12 += p.liq || 0;
+        if (!a.ult || p.pag > a.ult.pag) a.ult = p;
+      }
+      if (vp) for (const p of futuros) { const a = (at[p.code] ||= { code: p.code, tot: 0, t12: 0, ult: null }); a.prov = (a.prov || 0) + (p.liq || 0); }
+      let rows = Object.values(at).map((a) => { const ps = POS[a.code], q = ps ? ps.q : 0, px = preco(a.code) ?? (ps && ps.pm); return { ...a, q, aberta: q > 1e-9, dy: q && px ? a.t12 / (q * px) : null, yoc: q && ps.cost ? a.t12 / ps.cost : null }; });
+      rows = rows.filter((r) => (ve || r.aberta) && (catF === 'todas' || catOf(r.code) === catF) && (r.tot > 0 || r.prov));
+      rows.sort((a, b) => b.tot - a.tot || (b.prov || 0) - (a.prov || 0));
+      const totC = rows.reduce((s, r) => s + r.tot, 0);
+      $('#lista-a').innerHTML = rows.length ? `<div class="grupo"><span>${rows.length} ${rows.length === 1 ? 'ativo' : 'ativos'}</span><b>${brl(totC)}</b></div>` + rows.map((r) => `<a class="linha${r.aberta ? '' : ' enc'}" href="#ativo/${encodeURIComponent(r.code)}">
+          <div class="l1"><b>${esc(rot(r.code))}</b><span>${brl(r.tot)}</span></div>
+          <div class="barra"><i style="width:${totC ? Math.max(1, (r.tot / rows[0].tot) * 100) : 0}%;background:${catColor(catOf(r.code))}"></i></div>
+          <div class="l2"><span>${r.aberta ? `rend. ${pct(r.dy)} · custo ${pct(r.yoc)}` : 'encerrada'}${r.prov ? ` · a receber ${brl(r.prov)}` : ''}</span><span>${r.ult ? `último ${brl(r.ult.liq)} em ${fd(r.ult.pag)}` : ''}</span></div></a>`).join('') : '<p class="nota">Nenhum provento no período.</p>';
+    };
+    seg($('#per-a'), [['12', '12 meses'], ['24', '24 meses'], ['tudo', 'Tudo']], per, (k) => { per = k; listaA(); });
+    seg($('#cat-a'), [['todas', 'Todas'], ...cats.filter((k) => pagos.some((p) => catOf(p.code) === k)).map((k) => [k, E.CATS[k] || k])], catF, (k) => { catF = k; listaA(); });
+    listaA();
+
+    // ---- recebidos: agrupados por mês, com busca e "mostrar mais"
+    let nMeses = 3;
+    const listaP = () => {
+      const q = ($('#busca-p').value || '').trim().toUpperCase();
+      const lista = pagos.filter((p) => !q || p.code.includes(q) || String((S.assets[p.code] || {}).name || '').toUpperCase().includes(q)).sort((a, b) => (a.pag < b.pag ? 1 : -1));
+      const g = agrupa(lista), ms = Object.keys(g).sort().reverse(), vis = q ? ms : ms.slice(0, nMeses);
+      $('#lista-p').innerHTML = (vis.map((ym) => `<div class="grupo"><span>${nomeMes(ym)}</span><b>${brl(soma(g[ym]))}</b></div>${g[ym].map(linha).join('')}`).join('') || '<p class="nota">Nada encontrado.</p>')
+        + (!q && ms.length > nMeses ? `<button class="mais" id="mais-p">Mostrar mais meses (${ms.length - nMeses} restantes)</button>` : '')
+        + (q && lista.length ? `<div class="grupo"><span>Total de ${esc(q)}</span><b>${brl(soma(lista))}</b></div>` : '');
+      const b = $('#mais-p'); if (b) b.onclick = () => { nMeses += 6; listaP(); };
+    };
+    $('#busca-p').oninput = listaP;
+    listaP();
   }
 
   function pageRentabilidade(v) {
@@ -331,20 +401,85 @@
 
   function pagePatrimonio(v) {
     $('#titulo').textContent = 'Patrimônio';
-    const data = E.monthlySeries({ ...S, transactions: TX.filter((t) => t.type !== 'AMORT') }, {});
-    const t = totais();
-    v.innerHTML = `<section class="resumo"><div class="big"><small>Patrimônio</small><b>${brl(t.val + t.caixa)}</b><span class="${cls(t.val - t.custo)}">${brl(t.val - t.custo)} sobre o aplicado</span>${t.caixa ? `<span>inclui caixa de ${brl(t.caixa)}</span>` : ''}</div></section>
-      <section class="card"><h3>Patrimônio × valor aplicado</h3><div class="int" id="int-t"></div><div id="ch-t" class="ch"></div></section>
+    const data = serie(), hoje = E.today();
+    const t = totais(), apl = (m) => Object.values(m.invCat || {}).reduce((a, x) => a + x, 0);
+    // crescimento do patrimônio em 6, 12 e 24 meses (inclui aportes e resgates, como no computador)
+    const cresc = (n) => { const i = data.length - 1 - n; return i < 0 || !data[i].value ? null : (t.val) / data[i].value - 1; };
+    // composição de hoje
+    const vh = valoresHoje(), porCat = {}; for (const c in vh) porCat[catOf(c)] = (porCat[catOf(c)] || 0) + vh[c];
+    const topo = Object.entries(vh).sort((a, b) => b[1] - a[1]).slice(0, 10);
+    const meses = data.map((m) => m.ym).reverse();
+    v.innerHTML = `<section class="resumo"><div class="big"><small>Patrimônio</small><b>${brl(t.val + t.caixa)}</b><span class="${cls(t.val - t.custo)}">${brl(t.val - t.custo)} (${pct(t.custo ? t.val / t.custo - 1 : null)}) sobre o aplicado</span>${t.caixa ? `<span>inclui caixa de ${brl(t.caixa)}</span>` : ''}</div>
+        <div class="kv k3">${[6, 12, 24].map((n) => `<div><small>${n} meses</small><b class="${cls(cresc(n))}">${pct(cresc(n))}</b><span>crescimento</span></div>`).join('')}</div>
+        <div class="kv"><div><small>Valor aplicado</small><b>${brl(t.custo)}</b><span>custo das posições</span></div><div><small>Ganho realizado</small><b class="${cls(SALES.reduce((a, x) => a + (x.gain || 0), 0))}">${brl(SALES.reduce((a, x) => a + (x.gain || 0), 0))}</b><span>em vendas, desde o início</span></div></div></section>
+      <section class="card"><h3>Evolução</h3><div class="int" id="vis-t"></div><div class="int" id="int-t"></div><div id="ch-t" class="ch"></div><p class="nota" id="nota-t"></p></section>
+      <section class="card"><h3>Composição</h3><div id="ch-c" class="ch ch-s"></div>
+        ${topo.map(([c, x]) => `<a class="linha" href="#ativo/${encodeURIComponent(c)}"><div class="l1"><b>${esc(rot(c))}</b><span>${brl(x)}</span></div><div class="barra"><i style="width:${Math.max(1, (x / topo[0][1]) * 100)}%;background:${catColor(catOf(c))}"></i></div><div class="l2"><span>${E.CATS[catOf(c)] || catOf(c)}</span><span>${pct(t.val ? x / t.val : null)} da carteira</span></div></a>`).join('')}
+        ${Object.keys(vh).length > 10 ? `<p class="nota">As 10 maiores posições de ${Object.keys(vh).length}.</p>` : ''}</section>
+      <section class="card"><h3>Resumo do mês <select id="mes-r" class="sel">${meses.map((m) => `<option value="${m}">${nomeMes(m)}</option>`).join('')}</select></h3><div id="res-m"></div></section>
       <p class="nota">${quando()}</p>`;
+
+    // ---- evolução: total × aplicado, por categoria, ou variação mensal (aportes × mercado)
     const c = chart($('#ch-t'), {});
-    const desenha = (k) => {
-      const d0 = desde(k); const D = data.filter((m) => !d0 || m.ym >= d0.slice(0, 7));
-      c.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, xAxis: { type: 'category', data: D.map((m) => m.ym.slice(5) + '/' + m.ym.slice(2, 4)) }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => (x >= 1000 ? x / 1000 + 'k' : x) } },
-        tooltip: { valueFormatter: (x) => brl(x) },
-        series: [{ name: 'Patrimônio', type: 'line', symbol: 'emptyCircle', symbolSize: 4, areaStyle: { opacity: 0.12 }, data: D.map((m) => Math.round(m.value)), itemStyle: { color: css('--accent') } },
-          { name: 'Valor aplicado', type: 'line', symbol: 'emptyCircle', symbolSize: 4, data: D.map((m) => Math.round(Object.values(m.invCat || {}).reduce((a, x) => a + x, 0))), itemStyle: { color: '#a78bfa' } }] }, TROCA);
+    let vis = 'total', intv = '24';
+    const fmtK = (x) => (Math.abs(x) >= 1000 ? Math.round(x / 1000) + 'k' : x);
+    const desenha = () => {
+      const d0 = desde(intv); const D = data.filter((m) => !d0 || m.ym >= d0.slice(0, 7));
+      const X = { type: 'category', data: D.map((m) => m.ym.slice(5) + '/' + m.ym.slice(2, 4)) }, Y = { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: fmtK } };
+      const base = { legend: { bottom: 0, textStyle: { color: css('--muted') } }, grid: { left: 44, right: 10, top: 16, bottom: 52 }, xAxis: X, yAxis: Y };
+      let nota = '';
+      if (vis === 'total') {
+        c.setOption({ ...base, tooltip: { trigger: 'axis', valueFormatter: (x) => brl(x) },
+          series: [{ name: 'Patrimônio', type: 'line', symbol: 'emptyCircle', symbolSize: 4, areaStyle: { opacity: 0.12 }, data: D.map((m) => Math.round(m.value)), itemStyle: { color: css('--accent') } },
+            { name: 'Valor aplicado', type: 'line', symbol: 'emptyCircle', symbolSize: 4, data: D.map((m) => Math.round(apl(m))), itemStyle: { color: '#a78bfa' } }] }, TROCA);
+      } else if (vis === 'cat') {
+        const cats = [...new Set(D.flatMap((m) => Object.keys(m.byCat || {})))].filter((k) => D.some((m) => (m.byCat || {})[k] > 0));
+        c.setOption({ ...base, tooltip: { trigger: 'axis', formatter: (ps) => `${ps[0].axisValue}<br>${ps.filter((x) => x.value).map((x) => `${x.marker}${x.seriesName}: ${brl(x.value)}`).join('<br>')}<br><b>Total: ${brl(ps.reduce((a, x) => a + (x.value || 0), 0))}</b>` },
+          series: cats.map((k) => ({ name: E.CATS[k] || k, type: 'line', stack: 'c', symbol: 'none', areaStyle: { opacity: 0.85 }, lineStyle: { width: 0 }, itemStyle: { color: catColor(k) }, data: D.map((m) => Math.round((m.byCat || {})[k] || 0)) })) }, TROCA);
+      } else {
+        // variação do patrimônio no mês = aportes líquidos (variação do valor aplicado) + efeito do mercado (o resto)
+        const idx = data.indexOf(D[0]);
+        const ap = D.map((m, i) => { const p = data[idx + i - 1]; return p ? Math.round(apl(m) - apl(p)) : 0; });
+        const mk = D.map((m, i) => { const p = data[idx + i - 1]; return p ? Math.round(m.value - p.value - (apl(m) - apl(p))) : 0; });
+        nota = 'Aportes líquidos: compras menos vendas pelo custo. Mercado: o restante da variação (preços, proventos reinvestidos não entram).';
+        c.setOption({ ...base, tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (ps) => `${ps[0].axisValue}<br>${ps.map((x) => `${x.marker}${x.seriesName}: ${brl(x.value)}`).join('<br>')}<br><b>Variação: ${brl(ps.reduce((a, x) => a + (x.value || 0), 0))}</b>` },
+          series: [{ name: 'Aportes líquidos', type: 'bar', stack: 'v', itemStyle: { color: '#a78bfa' }, data: ap },
+            { name: 'Mercado', type: 'bar', stack: 'v', itemStyle: { color: css('--up') }, data: mk.map((x) => ({ value: x, itemStyle: { color: x >= 0 ? css('--up') : css('--down') } })) }] }, TROCA);
+      }
+      $('#nota-t').textContent = nota; $('#nota-t').style.display = nota ? '' : 'none';
     };
-    intervalo($('#int-t'), desenha, '24'); desenha('24');
+    seg($('#vis-t'), [['total', 'Total × aplicado'], ['cat', 'Por categoria'], ['var', 'Variação']], vis, (k) => { vis = k; desenha(); });
+    intervalo($('#int-t'), (k) => { intv = k; desenha(); }, intv);
+    desenha();
+
+    // ---- composição por categoria (rosca)
+    const cc = chart($('#ch-c'), {});
+    const ent = Object.entries(porCat).filter(([, x]) => x > 0).sort((a, b) => b[1] - a[1]);
+    cc.setOption({ tooltip: { trigger: 'item', formatter: (p) => `${p.marker}${p.name}: ${brl(p.value)} (${p.percent.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} %)` },
+      legend: { orient: 'vertical', right: 6, top: 'middle', textStyle: { color: css('--ink') }, formatter: (n) => { const e = ent.find(([k]) => (E.CATS[k] || k) === n); return `${n}  ${pct(e && t.val ? e[1] / t.val : null)}`; } },
+      series: [{ name: 'Composição', type: 'pie', radius: ['48%', '74%'], center: ['30%', '50%'], label: { show: false }, itemStyle: { borderColor: css('--bg'), borderWidth: 2 },
+        data: ent.map(([k, x]) => ({ name: E.CATS[k] || k, value: Math.round(x), itemStyle: { color: catColor(k) } })) }] }, TROCA);
+
+    // ---- resumo do mês: proventos, compras, vendas, ganho realizado, posições iniciadas e encerradas
+    const resumoMes = () => {
+      const ym = $('#mes-r').value, fim = ym + '-31', ant = E.addMonths(ym, -1) + '-31';
+      const tm = TX.filter((x) => (x.date || '').startsWith(ym));
+      const compras = tm.filter((x) => x.type === 'C' || x.type === 'SUB').reduce((a, x) => a + (x.v || 0) + (x.fees || 0), 0);
+      const vendas = tm.filter((x) => x.type === 'V').reduce((a, x) => a + (x.v || 0) - (x.fees || 0), 0);
+      const ganho = SALES.filter((x) => (x.date || '').startsWith(ym)).reduce((a, x) => a + (x.gain || 0), 0);
+      const prov = S.proventos.filter((p) => p.status === 'pago' && (p.pag || '').startsWith(ym)).reduce((a, p) => a + (p.liq || 0), 0);
+      const p0 = E.positions(TX, { until: ant }).pos, p1 = E.positions(TX, { until: fim }).pos;
+      const tem = (P, c) => P[c] && P[c].q > 1e-9;
+      const abriu = Object.keys(p1).filter((c) => tem(p1, c) && !tem(p0, c)), fechou = Object.keys(p0).filter((c) => tem(p0, c) && !tem(p1, c));
+      const m = data.find((x) => x.ym === ym), mAnt = data.find((x) => x.ym === E.addMonths(ym, -1));
+      $('#res-m').innerHTML = `<div class="kv pad">
+          <div><small>Patrimônio no fim do mês</small><b>${brl(m && m.value)}</b><span>${m && mAnt && mAnt.value ? `<em class="${cls(m.value - mAnt.value)}">${brl(m.value - mAnt.value)}</em> no mês` : ''}</span></div>
+          <div><small>Proventos</small><b>${brl(prov)}</b><span>recebidos no mês</span></div>
+          <div><small>Compras</small><b>${brl(compras)}</b><span>${tm.filter((x) => x.type === 'C' || x.type === 'SUB').length} operação(ões)</span></div>
+          <div><small>Vendas</small><b>${brl(vendas)}</b><span>ganho realizado <em class="${cls(ganho)}">${brl(ganho)}</em></span></div></div>
+        <div class="tirsub"><span>Posições iniciadas: ${abriu.length ? abriu.map((c) => esc(rot(c))).join(', ') : 'nenhuma'}</span><span>Encerradas: ${fechou.length ? fechou.map((c) => esc(rot(c))).join(', ') : 'nenhuma'}</span></div>`;
+    };
+    $('#mes-r').onchange = resumoMes; resumoMes();
   }
 
   function pageIR(v) {
