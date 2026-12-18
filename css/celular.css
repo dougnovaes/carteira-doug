@@ -87,3 +87,15 @@ a.kv { color: inherit; }
 /* a receber por mês */
 .grupo { display: flex; justify-content: space-between; padding: 9px 14px 5px; font-size: .8em; color: var(--muted); border-top: 1px solid var(--line); background: rgba(255, 255, 255, .02); }
 .grupo b { color: var(--ink); text-transform: none; }
+/* Proventos e Patrimônio */
+.linha .barra { height: 4px; margin: 5px 0 3px; background: rgba(255, 255, 255, .06); }
+.linha .barra i { display: block; height: 100%; border-radius: 4px; }
+.int.chips { overflow-x: auto; scrollbar-width: none; }
+.int.chips button { flex: 0 0 auto; padding: 5px 12px; }
+.busca { padding: 6px 14px 8px; }
+.busca input { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: .95em; }
+.mais { display: block; width: calc(100% - 28px); margin: 10px 14px 12px; background: none; border: 1px solid var(--line); color: var(--accent); border-radius: 8px; padding: 9px 0; font-size: .9em; }
+.sel { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; font-size: .78em; text-transform: none; letter-spacing: 0; max-width: 55%; }
+.ch.ch-s { height: 210px; }
+.kv em, .l2 em { font-style: normal; }
+#nota-t { padding: 0 14px; margin: 4px 0 10px; }
