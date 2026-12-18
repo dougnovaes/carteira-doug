@@ -659,6 +659,75 @@
   };
   function fmtD(d) { return d ? d.split('-').reverse().join('/') : ''; }
 
+  // ---------- Proventos anunciados (B3, Empresas Listadas: página pública, sem login) ----------
+  // Fonte oficial dos proventos em dinheiro de cada emissor: data com (lastDatePrior), pagamento, valor bruto por
+  // ação/cota e tipo, publicados no dia do anúncio. A Área do Investidor só os mostra dias depois.
+  E.b3ListadosUrl = function (code, cat) {
+    const b64 = (o) => (typeof btoa === 'function' ? btoa(JSON.stringify(o)) : Buffer.from(JSON.stringify(o)).toString('base64'));
+    const raiz = code.slice(0, 4);
+    return cat === 'fii'
+      ? 'https://sistemaswebb3-listados.b3.com.br/fundsProxy/fundsCall/GetListedSupplementFunds/' + b64({ cnpj: '0', identifierFund: raiz, typeFund: 7 })
+      : 'https://sistemaswebb3-listados.b3.com.br/listedCompaniesProxy/CompanyCall/GetListedSupplementCompany/' + b64({ issuingCompany: raiz, language: 'pt-br' });
+  };
+  // resposta da B3 → [{ code, dataCom, pag, type, rate, ref }] só da classe do código (ON, PN, unit, cota de FII)
+  E.b3Anuncios = function (json, code, cat) {
+    const x = Array.isArray(json) ? json[0] : json;
+    const iso = (d) => { const m = String(d || '').match(/^(\d{2})\/(\d{2})\/(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : ''; };
+    const num = (v) => +String(v || '0').replace(/\./g, '').replace(',', '.') || 0;
+    const TIPO = (l) => (/JRS|JUROS/i.test(l) ? 'JCP' : /DIVID/i.test(l) ? 'DIV' : /RENDIMENTO/i.test(l) ? 'REND' : /AMORTIZ|RESTITUI/i.test(l) ? 'AMORT' : null);
+    const suf = code.slice(4);
+    const classe = cat === 'fii' ? /./ : suf === '3' ? /ACNOR/ : suf === '4' ? /ACNPR/ : suf === '5' ? /ACNPA/ : suf === '6' ? /ACNPB/ : suf === '11' ? /CDAM|UNT|CTF/ : /./;
+    const out = [];
+    for (const d of (x && x.cashDividends) || []) {
+      const type = TIPO(d.label || ''), isin = String(d.isinCode || d.assetIssued || '');
+      if (!type || !classe.test(isin)) continue;
+      const rate = num(d.rate), dataCom = iso(d.lastDatePrior);
+      if (!(rate > 0) || !dataCom) continue;
+      out.push({ code, dataCom, pag: iso(d.paymentDate), type, rate, ref: d.relatedTo || '' });
+    }
+    return out;
+  };
+  // Cruza os anúncios com as posições e os proventos já lançados. Para cada anúncio com pagamento recente ou futuro
+  // (ou ainda sem data), a quantidade é a posição no fim da data com, por corretora. Se já existe um provento
+  // equivalente (mesmo ativo e tipo, data com ou pagamento com até 3 dias de diferença e valor com até 1 % ou
+  // R$ 0,05), ele só recebe a data com oficial quando não a tinha; senão, entra um novo, provisionado. JCP: IR de
+  // 17,5 % (pagamentos desde 2026) ou 15 %; centavos truncados, como a B3.
+  E.aplicaAnuncios = function (state, txs, anuncios, hoje) {
+    hoje ||= E.today();
+    const perto = (a, b) => a && b && Math.abs(E.daysBetween(a, b)) <= 3;
+    const corta = (v) => Math.floor(v * 100 + 1e-6) / 100;
+    const familia = (t) => (t === 'JCP' ? 'JCP' : t === 'AMORT' ? 'AMORT' : 'DIV');
+    const novos = [], ajustes = [], usados = new Set();
+    for (const a of anuncios || []) {
+      if (a.pag ? E.daysBetween(a.pag, hoje) > 45 : E.daysBetween(a.dataCom, hoje) > 120) continue;
+      const pos = E.positions(txs, { until: a.dataCom }).pos[a.code];
+      if (!pos || pos.q < 1e-9) continue;
+      const brokers = Object.entries(pos.brokers || {}).filter(([, q]) => q > 1e-9);
+      for (const [broker, q] of brokers.length ? brokers : [[null, pos.q]]) {
+        const ir = a.type === 'JCP' ? ((a.pag || a.dataCom) >= '2026-01-01' ? 0.175 : 0.15) : 0;
+        const bruto = corta(a.rate * q), liq = corta(a.rate * q * (1 - ir));
+        const igual = (state.proventos || []).find((p) => !usados.has(p) && p.code === a.code && familia(p.type) === familia(a.type)
+          && (!p.broker || !broker || p.broker === broker)
+          && (perto(p.dataCom, a.dataCom) || (a.pag && perto(p.pag, a.pag)))
+          && (Math.abs((p.liq || 0) - liq) <= Math.max(0.05, 0.01 * liq) || (p.q > 0 && p.bruto > 0 && Math.abs(p.bruto / p.q - a.rate) <= 0.01 * a.rate)));
+        if (igual) {
+          usados.add(igual);
+          if (!igual.dataCom || (igual.dataCom === igual.pag && a.dataCom !== igual.pag)) ajustes.push({ p: igual, dataCom: a.dataCom });
+          continue;
+        }
+        novos.push({ id: 'b3a-' + a.code + '-' + a.dataCom + '-' + (a.pag || 'x') + '-' + a.type + '-' + a.rate + '-' + (broker || ''), dataCom: a.dataCom, pag: a.pag || '', code: a.code, type: a.type, q, unit: q ? +(liq / q).toFixed(8) : 0, bruto, liq, broker: broker || undefined, status: a.pag && a.pag <= hoje ? 'pago' : 'provisionado', presumido: a.pag && a.pag <= hoje ? true : undefined, src: 'b3-anuncio', ref: a.ref });
+      }
+    }
+    return { novos, ajustes };
+  };
+  // Provisionado cuja data de pagamento já chegou: a corretora já creditou. Passa a pago "a confirmar" (presumido)
+  // até a movimentação da B3 trazer o pagamento, sem esperar a Área do Investidor, que atualiza com dias de atraso.
+  E.presumePagos = function (proventos, hoje) {
+    hoje ||= E.today(); let n = 0;
+    for (const p of proventos || []) if (p.status !== 'pago' && p.pag && p.pag <= hoje) { p.status = 'pago'; p.presumido = true; n++; }
+    return n;
+  };
+
   // ---------- TIR (retorno ponderado pelo dinheiro): a mesma conta no computador e no celular ----------
   // Fator do CDI acumulado até a data, a partir da série diária do Banco Central ([data, taxa do dia]).
   E.fatorCDI = function (daily) {

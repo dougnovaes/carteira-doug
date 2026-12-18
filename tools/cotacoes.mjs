@@ -10,6 +10,7 @@ globalThis.navigator ||= { onLine: true };
 const C = require('../js/cripto.js');
 require('../js/sources.js');
 const Src = globalThis.Sources;
+const E = require('../js/engine.js');
 
 const raiz = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const arqCarteira = path.join(raiz, 'data', 'carteira.enc'), arqCot = path.join(raiz, 'data', 'cotacoes.enc');
@@ -26,7 +27,7 @@ let P;
 try { P = await C.decifrar(fs.readFileSync(arqCarteira, 'utf8'), senha); }
 catch { console.log('A senha do segredo CARTEIRA_SENHA não abre data/carteira.enc: confira se é a mesma usada na extensão.'); process.exit(1); }
 const cods = P.codigos || [];
-const out = { geradoEm: new Date().toISOString(), quotes: {}, recent: {}, dividends: {}, falhas: [] };
+const out = { geradoEm: new Date().toISOString(), quotes: {}, recent: {}, dividends: {}, anuncios: [], falhas: [] };
 
 // ações, FIIs, ETFs e BDRs (Yahoo Finance): cotação + fechamentos do último mês + proventos
 for (const c of cods.filter((x) => x.yahoo)) {
@@ -70,6 +71,33 @@ if (fs_.length) {
     out.quotes[c.code] = { price: last[1], date: last[0], variation: prev ? (last[1] / prev[1] - 1) * 100 : null, src: 'cvm' };
     out.recent[c.code] = a;
   }
+}
+// Proventos anunciados (B3, Empresas Listadas: página pública, sem login), para ações e FIIs da carteira.
+// O celular cruza os anúncios com as posições (E.aplicaAnuncios), como a extensão. Na hora do pregão, só uma vez
+// a cada 6 horas (às 13h e às 19h de Brasília, mais a rodada da noite), para não pesar no site da B3.
+const horaBR = +new Date(Date.now() - 3 * 3600e3).toISOString().slice(11, 13);
+if ([13, 19, 20].includes(horaBR) || process.env.ANUNCIOS === '1') {
+  const cat = (c) => ((P.S.assets || {})[c] || {}).cat;
+  const alvo = cods.filter((x) => x.yahoo && ['acao', 'fii'].includes(cat(x.code)) && /^[A-Z]{4}\d{1,2}$/.test(x.code));
+  const cache = {}; let seguidas = 0, ok = 0;
+  for (const c of alvo) {
+    if (seguidas >= 3) { out.falhas.push('B3 (anúncios): três falhas seguidas, rodada encerrada'); break; }
+    const url = E.b3ListadosUrl(c.code, cat(c.code));
+    try {
+      if (!cache[url]) {
+        const r = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' } });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        cache[url] = await r.json();
+        await Src.sleep(400);
+      }
+      out.anuncios.push(...E.b3Anuncios(cache[url], c.code, cat(c.code))); seguidas = 0; ok++;
+    } catch (e) { seguidas++; out.falhas.push(`${c.code}: anúncios da B3 (${e.message})`); }
+  }
+  out.anunciosEm = new Date().toISOString();
+  console.log(`Anúncios da B3: ${ok} de ${alvo.length} ativos consultados.`);
+} else {
+  // fora desses horários, mantém os anúncios da última consulta
+  try { const ant = await C.decifrar(fs.readFileSync(arqCot, 'utf8'), senha); if (ant && ant.anuncios) { out.anuncios = ant.anuncios; out.anunciosEm = ant.anunciosEm; } } catch { /* sem arquivo anterior */ }
 }
 fs.writeFileSync(arqCot, await C.cifrar(out, senha));
 // O repositório é público e os registros do Actions também: só números vão para o log; os nomes dos ativos com falha ficam no arquivo cifrado.
