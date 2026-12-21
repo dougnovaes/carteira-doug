@@ -422,15 +422,22 @@
   };
 
   // Proventos: agregações para a tela de proventos.
+  // data de m meses atrás (mesmo dia; fim do mês quando o dia não existe); usada como início exclusivo de janelas
+  E.mesesAtras = function (hoje, m) {
+    const [y, mo, d] = hoje.split('-').map(Number);
+    const alvo = new Date(Date.UTC(y, mo - 1 - m, 1)); const ult = new Date(Date.UTC(alvo.getUTCFullYear(), alvo.getUTCMonth() + 1, 0)).getUTCDate();
+    alvo.setUTCDate(Math.min(d, ult)); return alvo.toISOString().slice(0, 10);
+  };
   E.proventosStats = function (state, opts = {}) {
     const list = state.proventos.filter((p) => !opts.broker || p.broker === opts.broker);
     const today = E.today();
-    const ago = (m) => E.addMonths(today.slice(0, 7), -m) + '-01'; // como o StatusInvest: desde o 1º dia do mês
+    // janela móvel: de hoje menos m meses (exclusive) até hoje — 12 meses são 12 meses, nos dois apps e em todos os cartões
+    const ago = (m) => E.mesesAtras(today, m);
     const recv = list.filter((p) => p.status === 'pago');
     const sum = (a) => a.reduce((s, p) => s + p.liq, 0);
     const st = {
       total: sum(recv), provisionado: sum(list.filter((p) => p.status !== 'pago')),
-      m6: sum(recv.filter((p) => p.pag >= ago(6))), m12: sum(recv.filter((p) => p.pag >= ago(12))), m24: sum(recv.filter((p) => p.pag >= ago(24))),
+      m6: sum(recv.filter((p) => p.pag > ago(6) && p.pag <= today)), m12: sum(recv.filter((p) => p.pag > ago(12) && p.pag <= today)), m24: sum(recv.filter((p) => p.pag > ago(24) && p.pag <= today)),
       byMonth: {}, byCat: {}, byAsset: {}, byYear: {},
     };
     for (const p of list) {
@@ -450,7 +457,7 @@
       const a = (st.byAsset[p.code] ||= { code: p.code, cat, total: 0, m12: 0, prov: 0, last: null, perShare12: 0 });
       if (p.status === 'pago') {
         a.total += p.liq;
-        if (p.pag >= ago(12)) { a.m12 += p.liq; }
+        if (p.pag > ago(12) && p.pag <= today) { a.m12 += p.liq; }
         if (!a.last || p.pag > a.last.pag) a.last = p;
         if (p.status === 'pago') st.byCat[cat] = (st.byCat[cat] || 0) + p.liq;
       } else a.prov += p.liq;
@@ -834,6 +841,22 @@
       if (!o || !o.date || (q.date && q.date > o.date) || (q.date === o.date && (srcAt || '') > (destAt || '') && q.price !== o.price)) { dest[c] = { ...q }; n++; }
     }
     return n;
+  };
+  // TIR de um ativo, a mesma conta no computador e no celular: compras e subscrições saem, vendas (líquidas de custos
+  // e IR retido) e proventos pagos entram, a posição de hoje entra pelo valor de mercado; incorporação entra e sai pelo
+  // valor de mercado do dia (ou pelo custo transferido, sem cotação).
+  E.tirAtivo = function (code, txs, proventos, valorHoje, hist, hoje) {
+    hoje ||= E.today(); hist ||= [];
+    const fl = [];
+    for (const t of txs) {
+      if (t.code !== code) continue;
+      if (t.type === 'C' || t.type === 'SUB') fl.push([t.date, -((t.v || 0) + (t.fees || 0))]);
+      else if (t.type === 'V') fl.push([t.date, (t.v || 0) - (t.fees || 0) - (t.irrf || 0)]);
+      else if (t.type === 'CONV_S' || t.type === 'CONV_E') { const ref = hist.filter((h) => h[0] <= t.date).pop(); const val = t._convCost != null ? t._convCost : t.v; fl.push([t.date, (t.type === 'CONV_S' ? 1 : -1) * (ref ? t.q * ref[1] : val)]); }
+    }
+    for (const x of proventos || []) if (x.code === code && x.status === 'pago' && x.pag && x.pag <= hoje) fl.push([x.pag, x.liq || 0]);
+    if (valorHoje > 0) fl.push([hoje, valorHoje]);
+    return { tir: E.xirr(fl), ganho: fl.reduce((a, x) => a + x[1], 0), fl };
   };
   E.presumePagos = function (proventos, hoje) {
     hoje ||= E.today(); let n = 0;
