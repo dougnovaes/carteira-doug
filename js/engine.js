@@ -747,8 +747,28 @@
     const credito = (p) => p.status === 'pago' && !p.presumido && (!!p.b3ok || (p.src === 'b3' && !p.b3Id && /^pb3/.test(p.id || '')));
     const perto = (a, b, d) => a && b && Math.abs(E.daysBetween(a, b)) <= d;
     const igualValor = (a, b) => Math.abs((a.liq || 0) - (b.liq || 0)) <= Math.max(0.05, 0.01 * Math.max(a.liq || 0, b.liq || 0));
-    const lista = (proventos || []).filter((p) => p.pag && fam(p.type));
-    const visto = new Set(), fora = new Set(), log = [];
+    const fora = new Set(), log = [];
+    // crédito somado: a movimentação às vezes traz num valor só dois ou mais proventos do mesmo ativo e dia (ex.: ISAE4,
+    // 07/12/2026: "Reembolso" de R$ 187,08 = 2 JCPs de R$ 93,54 das ações emprestadas). O crédito confirma esses
+    // proventos e não vira um provento a mais.
+    for (const x of (proventos || []).filter((p) => p.pag && fam(p.type) && credito(p))) {
+      if ((proventos || []).some((p) => p !== x && !fora.has(p) && p.code === x.code && perto(p.pag, x.pag, 3) && igualValor(p, x))) continue;
+      const c = (proventos || []).filter((p) => p !== x && !fora.has(p) && fam(p.type) && p.code === x.code && perto(p.pag, x.pag, 3) && !credito(p) && (p.liq || 0) > 0 && p.liq < x.liq);
+      let achou = null;
+      const busca = (ini, soma, sel) => {
+        if (achou) return;
+        if (sel.length >= 2 && Math.abs(soma - x.liq) <= 0.02) { achou = sel.slice(); return; }
+        if (sel.length >= 4) return;
+        for (let k = ini; k < c.length; k++) if (soma + c[k].liq <= x.liq + 0.02) { sel.push(c[k]); busca(k + 1, soma + c[k].liq, sel); sel.pop(); }
+      };
+      busca(0, 0, []);
+      if (!achou) continue;
+      for (const p of achou) { p.status = 'pago'; delete p.presumido; p.b3ok = x.b3ok || x.pag; p.pag = x.pag; if (x.reembolso) p.reembolso = true; }
+      fora.add(x);
+      log.push(`${x.code}: crédito de ${x.liq.toFixed(2)} em ${x.pag} é a soma de ${achou.length} proventos (confirmados)`);
+    }
+    const lista = (proventos || []).filter((p) => p.pag && fam(p.type) && !fora.has(p));
+    const visto = new Set();
     for (const p0 of lista) {
       if (visto.has(p0)) continue;
       // grupo por ligação transitiva (mesmo ativo e família, pagamento perto e mesmo valor)
@@ -783,11 +803,14 @@
         const q = Math.max(...todos.map((x) => x.q || 0));
         if (q) a.q = q;
         if (!a.broker) a.broker = (todos.find((x) => x.broker) || {}).broker;
+        // confirmado antes de juntar: lançamento antigo pago (não presumido) ou crédito da movimentação; um "a receber" da
+        // B3 (pb3 com b3Id) não confirma nada, mesmo gravado como pago
+        const confirmado = todos.some((x) => x.status === 'pago' && !x.presumido && x.src !== 'b3-anuncio' && (x.confB3 || !(x.b3Id && /^pb3/.test(x.id || ''))));
         if (!a.b3Id) { const r = todos.find((x) => x.b3Id); if (r) a.b3Id = r.b3Id; }
         if (todos.some((x) => x.reembolso)) a.reembolso = true;
         if (todos.some(daB3) && a.src !== 'b3') a.src = 'b3';
         if (cred) { a.liq = cred.liq; a.pag = cred.pag; a.b3ok = cred.b3ok || cred.pag; if (cred.bruto > cred.liq || a.type !== 'JCP') a.bruto = Math.max(cred.bruto || 0, cred.liq); a.status = 'pago'; delete a.presumido; }
-        else if (todos.some((x) => x.status === 'pago' && !x.presumido && !x.b3Id && x.src !== 'b3-anuncio')) { a.status = 'pago'; delete a.presumido; }
+        else if (confirmado) { a.status = 'pago'; delete a.presumido; }
         else if (a.pag <= hoje) { a.status = 'pago'; a.presumido = true; }
         else { a.status = 'provisionado'; delete a.presumido; }
         if (a.q) a.unit = +(a.liq / a.q).toFixed(8);
@@ -801,6 +824,17 @@
     return { removidos: fora.size, log };
   };
 
+  // Cotações de duas origens (a extensão e o GitHub Actions do celular): fica a mais nova. Mesma data de pregão:
+  // ganha a origem atualizada por último (horário da coleta), para os dois apps mostrarem o mesmo patrimônio.
+  E.juntaCotacoes = function (dest, destAt, src, srcAt) {
+    let n = 0;
+    for (const c in src || {}) {
+      const q = src[c], o = dest[c];
+      if (!q || !(q.price > 0)) continue;
+      if (!o || !o.date || (q.date && q.date > o.date) || (q.date === o.date && (srcAt || '') > (destAt || '') && q.price !== o.price)) { dest[c] = { ...q }; n++; }
+    }
+    return n;
+  };
   E.presumePagos = function (proventos, hoje) {
     hoje ||= E.today(); let n = 0;
     for (const p of proventos || []) if (p.status !== 'pago' && p.pag && p.pag <= hoje) { p.status = 'pago'; p.presumido = true; n++; }

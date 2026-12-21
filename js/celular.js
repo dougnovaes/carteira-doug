@@ -49,7 +49,8 @@
     COT = null;
     if (tq) { try { COT = await C.decifrar(tq, senha); } catch (e) { COT = null; } }
     if (COT) {
-      for (const c in COT.quotes) { const q = COT.quotes[c], o = S.quotes[c]; if (!o || !o.date || (q.date && q.date >= o.date)) S.quotes[c] = q; }
+      // fica a cotação mais nova; no mesmo pregão, a da origem atualizada por último (mesma regra do computador)
+      E.juntaCotacoes(S.quotes, (S.meta || {}).quotesAt, COT.quotes, COT.geradoEm);
       for (const c in COT.recent) mergeDaily(c, COT.recent[c]);
       // proventos anunciados na B3 (Empresas Listadas), cruzados com as posições, como na extensão
       if (Array.isArray(COT.anuncios) && COT.anuncios.length) {
