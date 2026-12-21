@@ -59,6 +59,8 @@
     }
     // pagamento que já chegou: pago "a confirmar", como na extensão (a B3 confirma depois)
     E.presumePagos(S.proventos);
+    // um provento, um lançamento: junta as cópias (anúncio da B3 e lançamento do computador), como na extensão
+    try { E.consolidaProventos(S.proventos); } catch (e) { /* segue com a lista como veio */ }
     const r = E.positions(TX); POS = r.pos; SALES = r.sales; serieCache = null; resumoCache = null; tirCache = null;
   }
 
