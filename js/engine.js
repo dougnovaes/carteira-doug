@@ -747,7 +747,7 @@
     const credito = (p) => p.status === 'pago' && !p.presumido && (!!p.b3ok || (p.src === 'b3' && !p.b3Id && /^pb3/.test(p.id || '')));
     const perto = (a, b, d) => a && b && Math.abs(E.daysBetween(a, b)) <= d;
     const igualValor = (a, b) => Math.abs((a.liq || 0) - (b.liq || 0)) <= Math.max(0.05, 0.01 * Math.max(a.liq || 0, b.liq || 0));
-    const fora = new Set(), log = [];
+    const fora = new Set(), log = [], dbr = (d) => String(d).split('-').reverse().join('/');
     // crédito somado: a movimentação às vezes traz num valor só dois ou mais proventos do mesmo ativo e dia (ex.: ISAE4,
     // 07/12/2026: "Reembolso" de R$ 187,08 = 2 JCPs de R$ 93,54 das ações emprestadas). O crédito confirma esses
     // proventos e não vira um provento a mais.
@@ -765,7 +765,7 @@
       if (!achou) continue;
       for (const p of achou) { p.status = 'pago'; delete p.presumido; p.b3ok = x.b3ok || x.pag; p.pag = x.pag; if (x.reembolso) p.reembolso = true; }
       fora.add(x);
-      log.push(`${x.code}: crédito de ${x.liq.toFixed(2)} em ${x.pag} é a soma de ${achou.length} proventos (confirmados)`);
+      log.push(`${x.code}: crédito de R$ ${x.liq.toFixed(2).replace('.', ',')} em ${dbr(x.pag)} é a soma de ${achou.length} proventos, agora confirmados`);
     }
     const lista = (proventos || []).filter((p) => p.pag && fam(p.type) && !fora.has(p));
     const visto = new Set();
@@ -815,7 +815,7 @@
         else { a.status = 'provisionado'; delete a.presumido; }
         if (a.q) a.unit = +(a.liq / a.q).toFixed(8);
         for (const c of cs) fora.add(c);
-        log.push(`${a.code} ${a.type} de ${a.pag}: ${cs.length} cópia(s) juntada(s)`);
+        log.push(`${a.code} ${a.type} de ${dbr(a.pag)}: ${cs.length} cópia(s) juntada(s)`);
       }
     }
     if (!fora.size) return { removidos: 0, log };
