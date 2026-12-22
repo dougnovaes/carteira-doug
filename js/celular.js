@@ -49,7 +49,8 @@
     COT = null;
     if (tq) { try { COT = await C.decifrar(tq, senha); } catch (e) { COT = null; } }
     if (COT) {
-      for (const c in COT.quotes) { const q = COT.quotes[c], o = S.quotes[c]; if (!o || !o.date || (q.date && q.date >= o.date)) S.quotes[c] = q; }
+      // fica a cotação mais nova; no mesmo pregão, a da origem atualizada por último (mesma regra do computador)
+      E.juntaCotacoes(S.quotes, (S.meta || {}).quotesAt, COT.quotes, COT.geradoEm);
       for (const c in COT.recent) mergeDaily(c, COT.recent[c]);
       // proventos anunciados na B3 (Empresas Listadas), cruzados com as posições, como na extensão
       if (Array.isArray(COT.anuncios) && COT.anuncios.length) {
@@ -59,6 +60,8 @@
     }
     // pagamento que já chegou: pago "a confirmar", como na extensão (a B3 confirma depois)
     E.presumePagos(S.proventos);
+    // um provento, um lançamento: junta as cópias (anúncio da B3 e lançamento do computador), como na extensão
+    try { E.consolidaProventos(S.proventos); } catch (e) { /* segue com a lista como veio */ }
     const r = E.positions(TX); POS = r.pos; SALES = r.sales; serieCache = null; resumoCache = null; tirCache = null;
   }
 
@@ -176,7 +179,7 @@
   function pageAtivo(v, code) {
     $('#titulo').textContent = rot(code);
     const p = POS[code] || { q: 0, cost: 0, pm: 0 };
-    const q = S.quotes[code] || {}, px = q.price || null, value = px ? p.q * px : 0;
+    const q = S.quotes[code] || {}, px = q.price || null, value = p.q * (px ?? p.pm); // sem cotação, pelo preço médio (como no computador)
     const tx = TX.filter((t) => t.code === code);
     const abate = !!S.settings.abaterAmortizacao;
     const provs = S.proventos.filter((x) => x.code === code && x.status === 'pago' && x.pag).sort((a, b) => (a.pag < b.pag ? -1 : 1));
@@ -195,15 +198,7 @@
     // TIR com os fluxos reais
     // preço da época: desfaz os desdobramentos e bonificações que o Yahoo embute e que as notas refletem (mesma regra do PC)
     const hist = E.desfazSplits(((S.historyD || {})[code] && S.historyD[code].length ? S.historyD[code] : S.history[code]) || [], E.splitsEfetivos(((S.marketEvents || {})[code] || {}).splits, TX.filter((t) => t.code === code))) || [];
-    const fl = [];
-    for (const t of tx) {
-      if (t.type === 'C' || t.type === 'SUB') fl.push([t.date, -(t.v + (t.fees || 0))]);
-      else if (t.type === 'V') fl.push([t.date, t.v - (t.fees || 0)]);
-      else if (t.type === 'CONV_S' || t.type === 'CONV_E') { const ref = hist.filter((h) => h[0] <= t.date).pop(); fl.push([t.date, (t.type === 'CONV_S' ? 1 : -1) * (ref ? t.q * ref[1] : t.v)]); }
-    }
-    for (const x of provs) fl.push([x.pag, x.liq]);
-    if (p.q > 1e-9) fl.push([E.today(), value]);
-    const tir = E.xirr(fl), ganho = fl.reduce((a, x) => a + x[1], 0);
+    const { tir, ganho } = E.tirAtivo(code, TX, S.proventos, p.q > 1e-9 ? value : 0, hist); // a mesma conta do computador
     const provTot = provs.reduce((a, x) => a + x.liq, 0);
     const aRec = S.proventos.filter((x) => x.code === code && x.status !== 'pago' && pref('cd-ver-provisionados')).sort((a, b) => ((a.pag || '9') < (b.pag || '9') ? -1 : 1));
     // se vender hoje
@@ -308,14 +303,15 @@
 
     // ---- por ativo: total no período, último provento, rendimento sobre o preço de hoje e sobre o custo (12 meses)
     let per = '12', catF = 'todas';
-    const ini = (m) => E.addMonths(hoje.slice(0, 7), -m + 1) + '-01';
+    // mesma janela móvel do cartão "Últimos 12 meses" (E.proventosStats): de hoje menos m meses, exclusive, até hoje
+    const ini = (m) => E.mesesAtras(hoje, m);
     const listaA = () => {
       const de = per === 'tudo' ? '0000' : ini(+per), i12 = ini(12);
       const at = {};
       for (const p of pagos) {
         const a = (at[p.code] ||= { code: p.code, tot: 0, t12: 0, ult: null });
-        if (p.pag >= de) a.tot += p.liq || 0;
-        if (p.pag >= i12) a.t12 += p.liq || 0;
+        if (per === 'tudo' || p.pag > de) a.tot += p.liq || 0;
+        if (p.pag > i12) a.t12 += p.liq || 0;
         if (!a.ult || p.pag > a.ult.pag) a.ult = p;
       }
       if (vp) for (const p of futuros) { const a = (at[p.code] ||= { code: p.code, tot: 0, t12: 0, ult: null }); a.prov = (a.prov || 0) + (p.liq || 0); }

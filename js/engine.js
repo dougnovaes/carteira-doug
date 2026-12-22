@@ -422,15 +422,22 @@
   };
 
   // Proventos: agregações para a tela de proventos.
+  // data de m meses atrás (mesmo dia; fim do mês quando o dia não existe); usada como início exclusivo de janelas
+  E.mesesAtras = function (hoje, m) {
+    const [y, mo, d] = hoje.split('-').map(Number);
+    const alvo = new Date(Date.UTC(y, mo - 1 - m, 1)); const ult = new Date(Date.UTC(alvo.getUTCFullYear(), alvo.getUTCMonth() + 1, 0)).getUTCDate();
+    alvo.setUTCDate(Math.min(d, ult)); return alvo.toISOString().slice(0, 10);
+  };
   E.proventosStats = function (state, opts = {}) {
     const list = state.proventos.filter((p) => !opts.broker || p.broker === opts.broker);
     const today = E.today();
-    const ago = (m) => E.addMonths(today.slice(0, 7), -m) + '-01'; // como o StatusInvest: desde o 1º dia do mês
+    // janela móvel: de hoje menos m meses (exclusive) até hoje — 12 meses são 12 meses, nos dois apps e em todos os cartões
+    const ago = (m) => E.mesesAtras(today, m);
     const recv = list.filter((p) => p.status === 'pago');
     const sum = (a) => a.reduce((s, p) => s + p.liq, 0);
     const st = {
       total: sum(recv), provisionado: sum(list.filter((p) => p.status !== 'pago')),
-      m6: sum(recv.filter((p) => p.pag >= ago(6))), m12: sum(recv.filter((p) => p.pag >= ago(12))), m24: sum(recv.filter((p) => p.pag >= ago(24))),
+      m6: sum(recv.filter((p) => p.pag > ago(6) && p.pag <= today)), m12: sum(recv.filter((p) => p.pag > ago(12) && p.pag <= today)), m24: sum(recv.filter((p) => p.pag > ago(24) && p.pag <= today)),
       byMonth: {}, byCat: {}, byAsset: {}, byYear: {},
     };
     for (const p of list) {
@@ -450,7 +457,7 @@
       const a = (st.byAsset[p.code] ||= { code: p.code, cat, total: 0, m12: 0, prov: 0, last: null, perShare12: 0 });
       if (p.status === 'pago') {
         a.total += p.liq;
-        if (p.pag >= ago(12)) { a.m12 += p.liq; }
+        if (p.pag > ago(12) && p.pag <= today) { a.m12 += p.liq; }
         if (!a.last || p.pag > a.last.pag) a.last = p;
         if (p.status === 'pago') st.byCat[cat] = (st.byCat[cat] || 0) + p.liq;
       } else a.prov += p.liq;
@@ -477,14 +484,16 @@
       const m = (months[ym] ||= { ym, vendasAcoes: 0, comum: 0, acoesGanho: 0, etf: 0, direitos: 0, fii: 0, dt: 0, irrf: 0, vendasTotal: 0, ops: [] });
       const dt = dts[`${s.date}|${s.code}|${s.broker}`];
       const share = dt ? dt.share : 0;
+      const gDt = dt ? dt.gain * (s.q / (dt.qd / dt.share)) : 0;
       const gSwing = s.gain * (1 - share);
-      if (dt) m.dt += dt.gain * (s.q / (dt.qd / dt.share));
+      m.dt += gDt;
       if (c === 'fii') m.fii += gSwing;
       else if (c === 'direito') m.direitos += gSwing;
       else if (c === 'etf' || c === 'bdr') m.etf += gSwing;
       else { m.acoesGanho += gSwing; m.vendasAcoes += s.v * (1 - share); }
       m.vendasTotal += s.v;
-      m.irrf += s.v * 0.00005;
+      // IRRF: 0,005 % sobre as vendas comuns e 1 % sobre o ganho do day trade
+      m.irrf += s.v * (1 - share) * 0.00005 + Math.max(0, gDt) * 0.01;
       m.ops.push(s);
     }
     const out = [];
@@ -569,13 +578,17 @@
   };
 
   E.rendimentosAno = function (state, year) {
-    const out = { isentos: {}, jcp: {}, rendTrib: {}, aluguel: {} };
+    const out = { isentos: {}, jcp: {}, rendTrib: {}, aluguel: {}, amort: {} };
+    // aluguel (BTC): a declaração leva a remuneração menos o IR retido; a corretagem do aluguel não se deduz
+    const notasBTC = new Map((state.aluguel || []).map((a) => [a.id, a]));
     for (const p of state.proventos) {
       if (p.status !== 'pago' || !p.pag.startsWith(String(year))) continue;
       const k = p.code;
       if (p.type === 'JCP') out.jcp[k] = (out.jcp[k] || 0) + p.liq;
       else if (p.type === 'REND_TRIB') out.rendTrib[k] = (out.rendTrib[k] || 0) + p.liq;
-      else if (p.type === 'ALUGUEL') out.aluguel[k] = (out.aluguel[k] || 0) + p.liq;
+      else if (p.type === 'ALUGUEL') { const a = notasBTC.get(p.id); out.aluguel[k] = (out.aluguel[k] || 0) + (a && a.remuneracao != null ? a.remuneracao - (a.irrf || 0) : p.liq); }
+      // amortização e restituição de capital não são rendimento: abatem o custo de aquisição (Bens e direitos)
+      else if (p.type === 'AMORT') out.amort[k] = (out.amort[k] || 0) + p.liq;
       else out.isentos[k] = (out.isentos[k] || 0) + p.liq;
     }
     return out;
@@ -722,6 +735,129 @@
   };
   // Provisionado cuja data de pagamento já chegou: a corretora já creditou. Passa a pago "a confirmar" (presumido)
   // até a movimentação da B3 trazer o pagamento, sem esperar a Área do Investidor, que atualiza com dias de atraso.
+  // Um provento, um lançamento. O mesmo evento chega por até quatro caminhos — anúncio da B3 (Empresas Listadas),
+  // eventos a receber da Área do Investidor, movimentação (o crédito de fato) e lançamentos antigos — e cada caminho
+  // pode repetir o que outro já trouxe (os identificadores da B3 mudam de uma consulta para outra). Esta função junta
+  // as cópias num lançamento só, em todo o app:
+  // - mesmo grupo: mesmo ativo, mesma família (JCP; dividendo/rendimento; amortização), pagamento a até 3 dias e
+  //   valor líquido igual (tolerância de R$ 0,05 ou 1 %);
+  // - eventos distintos são os de data com conhecida e diferente (ISAE4 pagou três JCPs iguais em 07/12/2026, com
+  //   datas com de 08/10, 09/11 e 25/11); cópias sem data com (data com = pagamento) se juntam a eles;
+  // - a movimentação da B3 confirma o pagamento (deixa de ser "a confirmar") e dá o valor creditado;
+  // - só mexe em grupos com algum lançamento vindo da B3; o histórico conferido antes fica como está.
+  E.consolidaProventos = function (proventos, hoje) {
+    hoje ||= E.today();
+    const fam = (t) => (t === 'JCP' ? 'JCP' : t === 'AMORT' ? 'AMORT' : t === 'ALUGUEL' ? null : 'DIV');
+    const daB3 = (p) => p.src === 'b3' || p.src === 'b3-anuncio' || !!p.b3Id;
+    const semDataCom = (p) => !p.dataCom || p.dataCom === p.pag;
+    // crédito visto na movimentação da B3 (b3ok); lançamentos antigos da movimentação não têm a marca, mas também não têm b3Id
+    const credito = (p) => p.status === 'pago' && !p.presumido && (!!p.b3ok || (p.src === 'b3' && !p.b3Id && /^pb3/.test(p.id || '')));
+    const perto = (a, b, d) => a && b && Math.abs(E.daysBetween(a, b)) <= d;
+    const igualValor = (a, b) => Math.abs((a.liq || 0) - (b.liq || 0)) <= Math.max(0.05, 0.01 * Math.max(a.liq || 0, b.liq || 0));
+    const fora = new Set(), log = [], dbr = (d) => String(d).split('-').reverse().join('/');
+    // crédito somado: a movimentação às vezes traz num valor só dois ou mais proventos do mesmo ativo e dia (ex.: ISAE4,
+    // 07/12/2026: "Reembolso" de R$ 187,08 = 2 JCPs de R$ 93,54 das ações emprestadas). O crédito confirma esses
+    // proventos e não vira um provento a mais.
+    for (const x of (proventos || []).filter((p) => p.pag && fam(p.type) && credito(p))) {
+      if ((proventos || []).some((p) => p !== x && !fora.has(p) && p.code === x.code && perto(p.pag, x.pag, 3) && igualValor(p, x))) continue;
+      const c = (proventos || []).filter((p) => p !== x && !fora.has(p) && fam(p.type) && p.code === x.code && perto(p.pag, x.pag, 3) && !credito(p) && (p.liq || 0) > 0 && p.liq < x.liq);
+      let achou = null;
+      const busca = (ini, soma, sel) => {
+        if (achou) return;
+        if (sel.length >= 2 && Math.abs(soma - x.liq) <= 0.02) { achou = sel.slice(); return; }
+        if (sel.length >= 4) return;
+        for (let k = ini; k < c.length; k++) if (soma + c[k].liq <= x.liq + 0.02) { sel.push(c[k]); busca(k + 1, soma + c[k].liq, sel); sel.pop(); }
+      };
+      busca(0, 0, []);
+      if (!achou) continue;
+      for (const p of achou) { p.status = 'pago'; delete p.presumido; p.b3ok = x.b3ok || x.pag; p.pag = x.pag; if (x.reembolso) p.reembolso = true; }
+      fora.add(x);
+      log.push(`${x.code}: crédito de R$ ${x.liq.toFixed(2).replace('.', ',')} em ${dbr(x.pag)} é a soma de ${achou.length} proventos, agora confirmados`);
+    }
+    const lista = (proventos || []).filter((p) => p.pag && fam(p.type) && !fora.has(p));
+    const visto = new Set();
+    for (const p0 of lista) {
+      if (visto.has(p0)) continue;
+      // grupo por ligação transitiva (mesmo ativo e família, pagamento perto e mesmo valor)
+      const g = [p0]; visto.add(p0);
+      for (let i = 0; i < g.length; i++) for (const q of lista) {
+        if (visto.has(q) || q.code !== g[i].code || fam(q.type) !== fam(g[i].type)) continue;
+        if (q.broker && g[i].broker && q.broker !== g[i].broker) continue;
+        if (!perto(q.pag, g[i].pag, 3) || !igualValor(q, g[i])) continue;
+        visto.add(q); g.push(q);
+      }
+      if (g.length < 2 || !g.some(daB3)) continue;
+      // eventos com data com conhecida (cópias da mesma data com, a até 2 dias, são o mesmo evento)
+      const alvos = [];
+      for (const p of g.filter((x) => !semDataCom(x)).sort((a, b) => (a.dataCom < b.dataCom ? -1 : 1))) {
+        const a = alvos.find((t) => perto(t.dataCom, p.dataCom, 2));
+        if (a) (a.copias ||= []).push(p); else alvos.push(p);
+      }
+      const soltos = g.filter(semDataCom);
+      const creditos = soltos.filter(credito);
+      // sem data com conhecida: quantos eventos houve é o que a movimentação mostrou (ou um só)
+      const extra = Math.max(creditos.length, alvos.length ? 0 : 1) - alvos.length;
+      for (let k = 0; k < extra; k++) { const p = creditos[k] || soltos.find((x) => !alvos.includes(x)); if (p) alvos.push(p); }
+      // distribui as cópias: primeiro os créditos da movimentação, depois o resto
+      const resto = soltos.filter((x) => !alvos.includes(x)).sort((a, b) => credito(b) - credito(a));
+      let i = 0;
+      for (const p of resto) { const a = alvos[i % alvos.length]; (a.copias ||= []).push(p); i++; }
+      for (const a of alvos) {
+        const cs = a.copias || []; delete a.copias;
+        if (!cs.length) continue;
+        const todos = [a, ...cs];
+        const cred = todos.find(credito);
+        const q = Math.max(...todos.map((x) => x.q || 0));
+        if (q) a.q = q;
+        if (!a.broker) a.broker = (todos.find((x) => x.broker) || {}).broker;
+        // confirmado antes de juntar: lançamento antigo pago (não presumido) ou crédito da movimentação; um "a receber" da
+        // B3 (pb3 com b3Id) não confirma nada, mesmo gravado como pago
+        const confirmado = todos.some((x) => x.status === 'pago' && !x.presumido && x.src !== 'b3-anuncio' && (x.confB3 || !(x.b3Id && /^pb3/.test(x.id || ''))));
+        if (!a.b3Id) { const r = todos.find((x) => x.b3Id); if (r) a.b3Id = r.b3Id; }
+        if (todos.some((x) => x.reembolso)) a.reembolso = true;
+        if (todos.some(daB3) && a.src !== 'b3') a.src = 'b3';
+        if (cred) { a.liq = cred.liq; a.pag = cred.pag; a.b3ok = cred.b3ok || cred.pag; if (cred.bruto > cred.liq || a.type !== 'JCP') a.bruto = Math.max(cred.bruto || 0, cred.liq); a.status = 'pago'; delete a.presumido; }
+        else if (confirmado) { a.status = 'pago'; delete a.presumido; }
+        else if (a.pag <= hoje) { a.status = 'pago'; a.presumido = true; }
+        else { a.status = 'provisionado'; delete a.presumido; }
+        if (a.q) a.unit = +(a.liq / a.q).toFixed(8);
+        for (const c of cs) fora.add(c);
+        log.push(`${a.code} ${a.type} de ${dbr(a.pag)}: ${cs.length} cópia(s) juntada(s)`);
+      }
+    }
+    if (!fora.size) return { removidos: 0, log };
+    const resto = proventos.filter((p) => !fora.has(p));
+    proventos.length = 0; proventos.push(...resto);
+    return { removidos: fora.size, log };
+  };
+
+  // Cotações de duas origens (a extensão e o GitHub Actions do celular): fica a mais nova. Mesma data de pregão:
+  // ganha a origem atualizada por último (horário da coleta), para os dois apps mostrarem o mesmo patrimônio.
+  E.juntaCotacoes = function (dest, destAt, src, srcAt) {
+    let n = 0;
+    for (const c in src || {}) {
+      const q = src[c], o = dest[c];
+      if (!q || !(q.price > 0)) continue;
+      if (!o || !o.date || (q.date && q.date > o.date) || (q.date === o.date && (srcAt || '') > (destAt || '') && q.price !== o.price)) { dest[c] = { ...q }; n++; }
+    }
+    return n;
+  };
+  // TIR de um ativo, a mesma conta no computador e no celular: compras e subscrições saem, vendas (líquidas de custos
+  // e IR retido) e proventos pagos entram, a posição de hoje entra pelo valor de mercado; incorporação entra e sai pelo
+  // valor de mercado do dia (ou pelo custo transferido, sem cotação).
+  E.tirAtivo = function (code, txs, proventos, valorHoje, hist, hoje) {
+    hoje ||= E.today(); hist ||= [];
+    const fl = [];
+    for (const t of txs) {
+      if (t.code !== code) continue;
+      if (t.type === 'C' || t.type === 'SUB') fl.push([t.date, -((t.v || 0) + (t.fees || 0))]);
+      else if (t.type === 'V') fl.push([t.date, (t.v || 0) - (t.fees || 0) - (t.irrf || 0)]);
+      else if (t.type === 'CONV_S' || t.type === 'CONV_E') { const ref = hist.filter((h) => h[0] <= t.date).pop(); const val = t._convCost != null ? t._convCost : t.v; fl.push([t.date, (t.type === 'CONV_S' ? 1 : -1) * (ref ? t.q * ref[1] : val)]); }
+    }
+    for (const x of proventos || []) if (x.code === code && x.status === 'pago' && x.pag && x.pag <= hoje) fl.push([x.pag, x.liq || 0]);
+    if (valorHoje > 0) fl.push([hoje, valorHoje]);
+    return { tir: E.xirr(fl), ganho: fl.reduce((a, x) => a + x[1], 0), fl };
+  };
   E.presumePagos = function (proventos, hoje) {
     hoje ||= E.today(); let n = 0;
     for (const p of proventos || []) if (p.status !== 'pago' && p.pag && p.pag <= hoje) { p.status = 'pago'; p.presumido = true; n++; }
