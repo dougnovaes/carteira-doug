@@ -24,11 +24,28 @@
   const preco = (c) => (S.quotes[c] && S.quotes[c].price) || null;
 
   // ---------- entrada e dados ----------
+  // Baixa direto do repositório (API do GitHub, sem o cache do site, que podia entregar a carteira de dias atrás);
+  // se a API falhar (limite de consultas, rede), usa o arquivo do site. Fica o mais novo dos dois.
+  const REPO = 'dougnovaes/carteira-doug';
   async function baixar(arq) {
-    const r = await fetch(`data/${arq}?t=${Date.now()}`, { cache: 'no-store' });
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error(`não foi possível baixar ${arq} (HTTP ${r.status})`);
-    return r.text();
+    const pega = async (url, op) => { try { const r = await fetch(url, op); if (r.status === 404) return { nao: true }; if (!r.ok) return { erro: r.status }; return { txt: await r.text() }; } catch (e) { return { erro: e.message }; } };
+    const [a, b] = await Promise.all([
+      pega(`https://api.github.com/repos/${REPO}/contents/data/${arq}?t=${Date.now()}`, { cache: 'no-store', headers: { Accept: 'application/vnd.github.raw' } }),
+      pega(`data/${arq}?t=${Date.now()}`, { cache: 'no-store' }),
+    ]);
+    if (a.nao && b.nao) return null;
+    const txts = [...new Set([a.txt, b.txt].filter(Boolean))]; // iguais: decifra uma vez só
+    if (!txts.length) throw new Error(`não foi possível baixar ${arq} (${a.erro || ''} ${b.erro || ''})`);
+    return txts;
+  }
+  // entre as cópias baixadas, a de geração mais recente
+  async function maisNova(txts, senha) {
+    if (!txts) return null;
+    let melhor = null;
+    let erro = null;
+    for (const t of txts) { let o; try { o = await C.decifrar(t, senha); } catch (e) { erro = e; continue; } if (!melhor || (o.geradoEm || '') > (melhor.geradoEm || '')) melhor = o; }
+    if (!melhor && erro) throw erro;
+    return melhor;
   }
   function mergeDaily(code, arr) {
     if (!arr || !arr.length) return;
@@ -44,10 +61,10 @@
   async function abrir(senha) {
     const [tc, tq] = await Promise.all([baixar('carteira.enc'), baixar('cotacoes.enc')]);
     if (!tc) throw new Error('a carteira ainda não foi publicada pela extensão do computador');
-    P = await C.decifrar(tc, senha);
+    P = await maisNova(tc, senha);
     S = P.S; TX = P.txAll;
     COT = null;
-    if (tq) { try { COT = await C.decifrar(tq, senha); } catch (e) { COT = null; } }
+    if (tq) { try { COT = await maisNova(tq, senha); } catch (e) { COT = null; } }
     if (COT) {
       // fica a cotação mais nova; no mesmo pregão, a da origem atualizada por último (mesma regra do computador)
       E.juntaCotacoes(S.quotes, (S.meta || {}).quotesAt, COT.quotes, COT.geradoEm);
@@ -102,7 +119,9 @@
   const quando = () => {
     const pub = P.geradoEm ? new Date(P.geradoEm) : null, cot = COT && COT.geradoEm ? new Date(COT.geradoEm) : null;
     const f = (d) => d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-    return `Carteira publicada em ${pub ? f(pub) : '-'} · cotações de ${cot ? f(cot) : 'quando a carteira foi publicada'}`;
+    // carteira publicada há mais de um dia: transações e proventos recentes não estão aqui (o patrimônio diverge do computador)
+    const velha = pub && (Date.now() - pub.getTime()) > 36 * 3600 * 1000;
+    return `${velha ? '<b style="color:var(--down)">Dados do computador desatualizados — abra a extensão no computador para publicar de novo. </b>' : ''}Carteira publicada em ${pub ? f(pub) : '-'} · cotações de ${cot ? f(cot) : 'quando a carteira foi publicada'}`;
   };
   // intervalo de gráficos: botões 6m/1a/2a/5a/tudo
   function intervalo(el, onChange, ini = 'tudo') {
@@ -157,7 +176,8 @@
     let ord = localStorage.getItem('cd-ord') || 'valor';
     const draw = () => {
       const key = { valor: (c) => -valC(c), dia: (c) => -((S.quotes[c] || {}).variation ?? -999), res: (c) => -(valC(c) / POS[c].cost - 1), nome: (c) => rot(c) };
-      v.innerHTML = `
+      const pubD = P.geradoEm ? new Date(P.geradoEm) : null, velha = pubD && (Date.now() - pubD.getTime()) > 36 * 3600 * 1000;
+      v.innerHTML = `${velha ? `<section class="card" style="border-color:var(--down)"><b style="color:var(--down)">Dados do computador de ${pubD.toLocaleDateString('pt-BR')}</b><p class="nota">Transações e proventos posteriores não estão aqui, por isso o patrimônio difere do computador. Abra a extensão no computador para publicar de novo.</p></section>` : ''}
         <section class="resumo">
           <div class="big"><small>Patrimônio</small><b>${brl(t.val + t.caixa)}</b><span class="${cls(t.dia)}">${!t.ult || t.ult === E.today() ? 'hoje' : 'em ' + fd(t.ult)} ${t.dia >= 0 ? '▲' : '▼'} ${brl(t.dia)}</span>${t.caixa ? `<span>inclui caixa de ${brl(t.caixa)}</span>` : ''}</div>
           <div class="kv"><div><small>Valor aplicado</small><b>${brl(t.custo)}</b></div><div><small>Lucro não realizado</small><b class="${cls(t.val - t.custo)}">${brl(t.val - t.custo)}</b><span class="${cls(t.val - t.custo)}">${pct(t.val / t.custo - 1)}</span></div></div>
