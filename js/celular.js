@@ -217,7 +217,9 @@
     if (p.q > 1e-9) { pmH.push([E.today(), pmH[pmH.length - 1][1]]); pmL.push([E.today(), pmL[pmL.length - 1][1]]); }
     // TIR com os fluxos reais
     // preço da época: desfaz os desdobramentos e bonificações que o Yahoo embute e que as notas refletem (mesma regra do PC)
-    const hist = E.desfazSplits(((S.historyD || {})[code] && S.historyD[code].length ? S.historyD[code] : S.history[code]) || [], E.splitsEfetivos(((S.marketEvents || {})[code] || {}).splits, TX.filter((t) => t.code === code))) || [];
+    // histórico completo: o mensal (desde o início da negociação) antes do diário, como no computador
+    const hD = (S.historyD || {})[code] || [], hM = (S.history || {})[code] || [];
+    const hist = E.desfazSplits((hD.length ? [...hM.filter((x) => x[0] < hD[0][0]), ...hD] : hM), E.splitsEfetivos(((S.marketEvents || {})[code] || {}).splits, TX.filter((t) => t.code === code))) || [];
     const { tir, ganho } = E.tirAtivo(code, TX, S.proventos, p.q > 1e-9 ? value : 0, hist); // a mesma conta do computador
     const provTot = provs.reduce((a, x) => a + x.liq, 0);
     const aRec = S.proventos.filter((x) => x.code === code && x.status !== 'pago' && pref('cd-ver-provisionados')).sort((a, b) => ((a.pag || '9') < (b.pag || '9') ? -1 : 1));

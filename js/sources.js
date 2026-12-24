@@ -70,8 +70,18 @@
     // diário dos últimos 10 anos (para a rentabilidade por cotas); o mensal é o último pregão de cada mês
     const y = await S.yahoo(sym, '10y', '1d');
     const byMonth = new Map();
+    // antes dos 10 anos do diário, o mensal desde o início da negociação (para "Desde o início" nos gráficos do ativo)
+    let splits = y.splits || [], dividends = y.dividends || [];
+    try {
+      const m = await S.yahoo(sym, 'max', '1mo');
+      const ini = y.history.length ? y.history[0][0].slice(0, 7) : '9999';
+      for (const [d, p] of m.history) if (d.slice(0, 7) < ini) byMonth.set(d.slice(0, 7), [d, p]);
+      const d0 = y.history.length ? y.history[0][0] : '9999';
+      splits = [...(m.splits || []).filter((x) => x.date < d0), ...splits];
+      dividends = [...(m.dividends || []).filter((x) => x.date < d0), ...dividends];
+    } catch (e) { /* fica só o diário dos últimos 10 anos */ }
     for (const [d, p] of y.history) byMonth.set(d.slice(0, 7), [d, p]);
-    return { history: [...byMonth.values()], daily: y.history, splits: y.splits, dividends: y.dividends };
+    return { history: [...byMonth.values()], daily: y.history, splits, dividends };
   };
 
   // ---------- Tesouro Direto (Tesouro Transparente) ----------
