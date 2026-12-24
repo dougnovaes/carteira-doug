@@ -321,7 +321,7 @@
     const out = [];
     let i = 0;
     const pos = {};
-    const cost = {};
+    const cost = {}, convPend = {};
     let prevValue = 0, acc = 1;
     for (let ym = start; ym <= end; ym = E.addMonths(ym, 1)) {
       const me = ym === end && !opts.until ? E.today() : E.monthEnd(ym);
@@ -332,27 +332,31 @@
         if (t.type === 'DESD' || t.type === 'GRUP') { pos[t.code] = (pos[t.code] || 0) * (t.q || 1); continue; }
         // custo das posições abertas (preço médio): compras somam, vendas tiram a parte proporcional
         const q0 = pos[t.code] || 0;
-        if (s > 0) cost[t.code] = (cost[t.code] || 0) + (t.v || 0) + (t.type === 'C' || t.type === 'SUB' ? t.fees || 0 : 0);
-        else if (s < 0 && q0 > 1e-9) cost[t.code] = (cost[t.code] || 0) * Math.max(0, 1 - t.q / q0);
+        // mesmas regras de custo de E.positions (o valor aplicado do gráfico termina no do cartão): na conversão, o custo
+        // que sai (CONV_S) passa inteiro ao ativo recebido (CONV_E) da mesma data
+        if (t.type === 'CONV_E') { const pend = convPend[t.date]; cost[t.code] = (cost[t.code] || 0) + (pend && pend.length ? pend.shift() : (t.v || 0)); }
+        else if (s > 0) cost[t.code] = (cost[t.code] || 0) + (t.v || 0) + (t.type === 'C' || t.type === 'SUB' ? t.fees || 0 : 0);
+        else if (s < 0 && q0 > 1e-9) { const antes = cost[t.code] || 0; cost[t.code] = antes * Math.max(0, 1 - t.q / q0); if (t.type === 'CONV_S') (convPend[t.date] ||= []).push(antes - cost[t.code]); }
         if (t.type === 'AMORT') cost[t.code] = Math.max(0, (cost[t.code] || 0) - (t.v || 0));
         pos[t.code] = q0 + s * t.q;
         if (Math.abs(pos[t.code]) < 1e-6) cost[t.code] = 0;
         if (t.type === 'C' || t.type === 'SUB') { flow += t.v + (t.fees || 0); buys += t.v + (t.fees || 0); }
         if (t.type === 'V') { flow -= t.v - (t.fees || 0) - (t.irrf || 0); sells += t.v; }
-        if (t.type === 'AMORT') { flow -= t.v; }
+        // amortização: só abate o custo; o dinheiro recebido já entra pelos proventos (contá-la aqui dobraria o retorno)
       }
       let value = 0;
       const byCat = {}, byAsset = {}, invCat = {};
       for (const c in pos) {
         const q = pos[c];
         if (Math.abs(q) < 1e-6) continue;
+        const cat = (state.assets[c] || {}).cat || 'acao';
+        // o custo entra mesmo sem cotação no mês (o valor aplicado não depende de preço)
+        invCat[cat] = (invCat[cat] || 0) + (cost[c] || 0);
         const pr = E.priceAt(c, me, ctx);
         if (pr == null) continue;
         const val = q * pr;
         value += val; byAsset[c] = val;
-        const cat = (state.assets[c] || {}).cat || 'acao';
         byCat[cat] = (byCat[cat] || 0) + val;
-        invCat[cat] = (invCat[cat] || 0) + (cost[c] || 0);
       }
       const prov = provByMonth[ym] || 0;
       const base = prevValue + flow / 2;
@@ -398,7 +402,7 @@
         pos[t.code] = (pos[t.code] || 0) + s * t.q;
         if (t.type === 'C' || t.type === 'SUB') flow += t.v + (t.fees || 0);
         else if (t.type === 'V') flow -= t.v - (t.fees || 0) - (t.irrf || 0);
-        else if (t.type === 'AMORT') out += t.v;
+        // amortização: o dinheiro já entra pelos proventos do dia (provByDay)
       }
       let V = 0;
       for (const c in pos) {
