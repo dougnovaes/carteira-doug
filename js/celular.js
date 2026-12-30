@@ -75,6 +75,8 @@
       }
       for (const c in COT.dividends) { S.marketEvents ||= {}; const me = (S.marketEvents[c] ||= { splits: [], dividends: [] }); const m = new Map((me.dividends || []).map((d) => [d.date, d])); COT.dividends[c].forEach((d) => m.set(d.date, d)); me.dividends = [...m.values()].sort((a, b) => (a.date < b.date ? -1 : 1)); }
     }
+    // a B3 usa 31/12/9999 para data ainda não definida: fica sem data (senão os gráficos criariam meses até o ano 9999)
+    for (const x of S.proventos) { if ((x.pag || '') >= '9000') x.pag = ''; if ((x.dataCom || '') >= '9000') x.dataCom = ''; }
     // pagamento que já chegou: pago "a confirmar", como na extensão (a B3 confirma depois)
     E.presumePagos(S.proventos);
     // um provento, um lançamento: junta as cópias (anúncio da B3 e lançamento do computador), como na extensão
@@ -100,13 +102,28 @@
     const c = echarts.init(el, null, { renderer: 'canvas' });
     // cada série ganha id = nome: ao trocar as séries, a de mesmo id é reconhecida e só muda de valor (sem renascer)
     const orig = c.setOption.bind(c);
-    c.setOption = (o, ...r) => { if (o && Array.isArray(o.series)) o.series.forEach((sr) => { if (sr && sr.id == null && sr.name != null) sr.id = sr.name; }); return orig(o, ...r); };
+    c.setOption = (o, ...r) => {
+      if (o && Array.isArray(o.series)) o.series.forEach((sr) => { if (sr && sr.id == null && sr.name != null) sr.id = sr.name; });
+      // gráficos com data-nav: barra de períodos (js/navegador.js), com miniatura e alças; se falhar, o gráfico sai sem ela
+      if (el.dataset.nav && o && Array.isArray(o.series) && o.xAxis) {
+        try { const cfg = navCfg(el, o); const x = orig(Nav.opcao(o, cfg), ...r); Nav.ligar(c, el, cfg); return x; }
+        catch (e) { console.error('Barra de períodos:', e); }
+      }
+      return orig(o, ...r);
+    };
     if (el.id) vivos[k] = { c, el };
     c.setOption(Object.assign({ textStyle: { fontFamily: 'inherit', color: css('--muted') }, grid: { left: 48, right: 12, top: 16, bottom: 46 },
       tooltip: { trigger: 'axis', confine: true, backgroundColor: css('--card'), borderColor: css('--line'), textStyle: { color: css('--ink') } } }, opt));
     charts.push(c); return c;
   }
   window.addEventListener('resize', () => charts.forEach((c) => c.resize()));
+  // configuração da barra de períodos: o trecho fica guardado por tela e gráfico (o mesmo para todos os ativos, como no
+  // computador); em eixo de categorias, a data de cada posição vem em el._navCfg.datas
+  function navCfg(el, o) {
+    const xa = [].concat(o.xAxis)[0] || {};
+    return { chave: tela.split('/')[0] + '|' + el.id, tipo: xa.type === 'category' ? 'categoria' : 'tempo', compacto: true,
+      botoes: ['1m', '3m', '6m', 'ano', '1a', '2a', '5a', 'tudo'], ...(el._navCfg || {}) };
+  }
   function route() {
     const [pg, arg] = (location.hash.slice(1) || 'carteira').split('/');
     // outra tela: descarta os gráficos; a mesma tela redesenhada: eles ficam (ver chart())
@@ -123,13 +140,6 @@
     const velha = pub && (Date.now() - pub.getTime()) > 36 * 3600 * 1000;
     return `${velha ? '<b style="color:var(--down)">Dados do computador desatualizados — abra a extensão no computador para publicar de novo. </b>' : ''}Carteira publicada em ${pub ? f(pub) : '-'} · cotações de ${cot ? f(cot) : 'quando a carteira foi publicada'}`;
   };
-  // intervalo de gráficos: botões 6m/1a/2a/5a/tudo
-  function intervalo(el, onChange, ini = 'tudo') {
-    const ops = { 6: '6m', 12: '1a', 24: '2a', 60: '5a', tudo: 'Tudo' };
-    el.innerHTML = Object.entries(ops).map(([k, n]) => `<button data-i="${k}" class="${k === ini ? 'on' : ''}">${n}</button>`).join('');
-    el.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; $$('button', el).forEach((x) => x.classList.toggle('on', x === b)); onChange(b.dataset.i); };
-  }
-  const desde = (k) => (k === 'tudo' ? null : E.addMonths(E.today().slice(0, 7), -+k) + E.today().slice(7));
 
   // caixa informado na extensão (Configurações), somado ao patrimônio como no computador
   const caixa = () => Object.values((S.settings && S.settings.caixa) || {}).reduce((a, v) => a + (+v || 0), 0);
@@ -241,15 +251,20 @@
           <div><small>TIR do ativo</small><b class="${cls(tir)}">${tir == null ? '-' : pct(tir) + ' a.a.'}</b></div><div><small>Resultado total</small><b class="${cls(ganho)}">${brl(ganho)}</b></div></div>
       </section>
       ${saida}
-      <section class="card"><h3>Preço × preço médio</h3><div class="int" id="int-a"></div><div id="ch-a" class="ch"></div>
+      <section class="card"><h3>Preço × preço médio</h3><div id="ch-a" class="ch" data-nav="1"></div>
         <p class="nota">Linha laranja: preço médio líquido de proventos (custo − proventos ÷ quantidade). Preço acima dela: lucro contando os proventos.</p></section>
       <section class="card"><h3>Operações</h3>${tx.filter((t) => ['C', 'V', 'SUB', 'BON'].includes(t.type)).slice().reverse().slice(0, 30).map((t) => `<div class="mini"><span>${fd(t.date)}</span><span>${E.TYPES[t.type] || t.type}</span><span>${qty(t.q)}</span><span>${brl(t.v)}</span></div>`).join('') || '<p class="nota">Nenhuma.</p>'}</section>
       <section class="card"><h3>Proventos</h3>${aRec.map((x) => `<div class="mini"><span>${x.pag ? fd(x.pag) : 'sem data'}</span><span>${E.PTYPES[x.type] || x.type}</span><span class="tag">a receber</span><span>${brl(x.liq)}</span></div>`).join('')}${provs.slice().reverse().slice(0, 24).map((x) => `<div class="mini"><span>${fd(x.pag)}</span><span>${E.PTYPES[x.type] || x.type}</span><span>${x.reembolso ? 'reembolso' : ''}</span><span>${brl(x.liq)}</span></div>`).join('') || (aRec.length ? '' : '<p class="nota">Nenhum.</p>')}</section>`;
-    const pri = tx.length ? E.addMonths(tx.map((t) => t.date).sort()[0].slice(0, 7), -1) + '-01' : null;
+    const pri = tx.length ? tx.map((t) => t.date).sort()[0] : null;
+    // o histórico mensal antigo do Yahoo às vezes começa com o mesmo preço repetido por anos (ex.: ITSA4, 2000 a 2005):
+    // é preenchimento, não negociação; essa sequência inicial (6 ou mais meses iguais) sai do gráfico, como no computador
+    { let n = 1; while (n < hist.length && hist[n][1] === hist[0][1]) n++; if (n >= 6 && n < hist.length) hist.splice(0, n); }
     const c = chart($('#ch-a'), {});
-    const desenha = (k) => {
-      const d0 = desde(k) || pri; const f = (a) => a.filter((x) => !d0 || x[0] >= d0);
-      c.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, xAxis: { type: 'time' }, yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: css('--line') } } },
+    const desenha = () => {
+      const f = (a) => a;
+      // barra de períodos: abre em "1ª op."; a miniatura mostra só o preço; os degraus do preço médio ficam visíveis no início do trecho
+      c.getDom()._navCfg = { op: pri, padrao: pri ? 'op' : 'tudo', mini: ['Preço'], altLegenda: 52, aoMudar: (de) => Nav.bordaDegraus(c, de) };
+      c.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, grid: { left: 48, right: 12, top: 16, bottom: 46 }, xAxis: { type: 'time' }, yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: css('--line') } } },
         tooltip: { valueFormatter: (x) => brl(x) },
         series: [{ name: 'Preço', type: 'line', showSymbol: false, data: f(hist), itemStyle: { color: css('--accent') } },
           { name: 'Preço médio', type: 'line', step: 'end', symbol: 'emptyCircle', symbolSize: 4, data: f(pmH), itemStyle: { color: '#a78bfa' } },
@@ -257,7 +272,7 @@
           { name: 'Compras', type: 'scatter', symbolSize: 7, data: f(tx.filter((t) => t.type === 'C' && t.p > 0).map((t) => [t.date, t.p])), itemStyle: { color: css('--up') } },
           { name: 'Vendas', type: 'scatter', symbolSize: 7, data: f(tx.filter((t) => t.type === 'V' && t.p > 0).map((t) => [t.date, t.p])), itemStyle: { color: css('--down') } }] }, TROCA);
     };
-    intervalo($('#int-a'), desenha); desenha('tudo');
+    desenha();
   }
 
   // botões de escolha (como os de intervalo), com uma opção marcada
@@ -291,7 +306,7 @@
           ${vp ? `<div><small>A receber</small><b>${brl(st.provisionado)}</b><span>${futuros.length} provento(s) anunciado(s)</span></div>` : ''}
           <div><small>Total recebido</small><b>${brl(st.total)}</b><span>desde o início</span></div></div>
         <div class="caixas">${caixaHtml('cd-ver-provisionados', 'Ver provisionados')}${caixaHtml('cd-ver-encerradas', 'Ver encerradas')}</div></section>
-      <section class="card"><h3>Evolução</h3><div class="int" id="vis-p"></div><div class="int" id="int-p"></div><div id="ch-p" class="ch"></div></section>
+      <section class="card"><h3>Evolução</h3><div class="int" id="vis-p"></div><div id="ch-p" class="ch" data-nav="1"></div></section>
       ${vp ? `<section class="card"><h3>A receber, por mês</h3>${porMesF || '<p class="nota">Nenhum provento anunciado.</p>'}</section>` : ''}
       <section class="card"><h3>Por ativo</h3><div class="int" id="per-a"></div><div class="int chips" id="cat-a"></div><div id="lista-a"></div></section>
       <section class="card"><h3>Recebidos</h3><div class="busca"><input id="busca-p" type="search" placeholder="Buscar ativo (ex.: MXRF11)" autocomplete="off"></div><div id="lista-p"></div></section>
@@ -301,26 +316,26 @@
     // ---- gráfico: por mês (com intervalo) ou por ano, empilhado por categoria
     const c = chart($('#ch-p'), {});
     const cats = [...new Set(S.proventos.map((p) => catOf(p.code)))];
-    let vis = 'mes', intv = '12';
+    let vis = 'mes', reinicia = false;
     const desenha = () => {
       let rot = [], chaves = [], pre = (p) => (p.pag || '');
       if (vis === 'ano') {
         const a0 = (pagos.map((p) => p.pag).sort()[0] || hoje).slice(0, 4);
         for (let y = +a0; y <= +ano + (vp ? 1 : 0); y++) { chaves.push(String(y)); rot.push(String(y)); }
       } else {
-        const n = intv === 'tudo' ? 1000 : +intv, de = E.addMonths(hoje.slice(0, 7), -n + 1);
-        for (let m = (pagos.map((p) => p.pag).sort()[0] || hoje).slice(0, 7); m <= E.addMonths(hoje.slice(0, 7), vp ? 3 : 0); m = E.addMonths(m, 1)) if (m >= de) { chaves.push(m); rot.push(m.slice(5) + '/' + m.slice(2, 4)); }
+        // toda a história; o trecho visível vem da barra de períodos (padrão: 1 ano)
+        for (let m = (pagos.map((p) => p.pag).sort()[0] || hoje).slice(0, 7); m <= E.addMonths(hoje.slice(0, 7), vp ? 3 : 0); m = E.addMonths(m, 1)) { chaves.push(m); rot.push(m.slice(5) + '/' + m.slice(2, 4)); }
       }
+      c.getDom()._navCfg = { datas: chaves.map((k) => (vis === 'ano' ? k + '-01-01' : k + '-01')), padrao: vis === 'ano' ? 'tudo' : '1a', reiniciar: reinicia };
       const tot = (lista, k) => +soma(lista.filter((p) => pre(p).startsWith(k))).toFixed(2);
-      $('#int-p').style.display = vis === 'ano' ? 'none' : '';
       c.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, grid: { left: 44, right: 10, top: 16, bottom: 52 },
         xAxis: { type: 'category', data: rot }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => (x >= 1000 ? x / 1000 + 'k' : x) } },
         tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (ps) => `${ps[0].axisValue}<br>${ps.filter((x) => x.value).map((x) => `${x.marker}${x.seriesName}: ${brl(x.value)}`).join('<br>')}<br><b>Total: ${brl(ps.reduce((a, x) => a + (x.value || 0), 0))}</b>` },
         series: [...cats.map((k) => ({ name: E.CATS[k] || k, type: 'bar', stack: 'p', itemStyle: { color: catColor(k) }, data: chaves.map((m) => tot(pagos.filter((p) => catOf(p.code) === k), m)) })),
           ...(vp ? [{ name: 'A receber', type: 'bar', stack: 'p', itemStyle: { color: css('--line') }, data: chaves.map((m) => tot(futuros, m)) }] : [])] }, TROCA);
     };
-    seg($('#vis-p'), [['mes', 'Por mês'], ['ano', 'Por ano']], vis, (k) => { vis = k; desenha(); });
-    intervalo($('#int-p'), (k) => { intv = k; desenha(); }, intv);
+    // por mês e por ano têm eixos diferentes: ao trocar, o trecho volta ao padrão de cada um
+    seg($('#vis-p'), [['mes', 'Por mês'], ['ano', 'Por ano']], vis, (k) => { vis = k; reinicia = true; desenha(); reinicia = false; });
     desenha();
 
     // ---- por ativo: total no período, último provento, rendimento sobre o preço de hoje e sobre o custo (12 meses)
@@ -384,7 +399,7 @@
           <div class="big"><small>Rentabilidade acumulada</small><b class="${cls(acc)}">${pct(acc)}</b><span>desde ${ser[0].ym.slice(5)}/${ser[0].ym.slice(0, 4)} · sistema de cotas${cdi0 != null ? ` · CDI ${pct(cdi0)}` : ''}</span></div>
           <div class="kv k3">${[6, 12, 24].map((m) => `<div><small>${m} meses</small><b class="${cls(accAt(m))}">${pct(accAt(m))}</b><span>${cdiAt(m) != null ? 'CDI ' + pct(cdiAt(m)) : ''}</span></div>`).join('')}</div>
         </section>
-        <section class="card"><h3>Carteira × CDI</h3><div class="int" id="int-r"></div><div id="ch-r" class="ch"></div>${cdi ? '' : '<p class="nota">Carregue os índices na extensão do computador para comparar com o CDI.</p>'}</section>
+        <section class="card"><h3>Carteira × CDI</h3><div id="ch-r" class="ch" data-nav="1"></div>${cdi ? '' : '<p class="nota">Carregue os índices na extensão do computador para comparar com o CDI.</p>'}</section>
         <section class="card"><h3>TIR <span class="h3-dir">${caixaHtml('cd-ver-encerradas', 'Ver encerradas')}</span></h3>
           <div class="kv k3 pad">${[[0, 'Desde o início'], [12, '12 meses'], [24, '24 meses']].map(([m, l]) => `<div><small>${l}</small>${tirB(T[m])}<span>${cdiS(T[m])}</span></div>`).join('')}</div>
           ${cats.map(([c, x]) => {
@@ -403,16 +418,20 @@
       // gráfico: cota diária da carteira × CDI acumulado, ambos em % desde o início do intervalo
       const daily = ser.daily && ser.daily.length ? ser.daily : ser.map((m) => [m.date, 1 + m.acc]);
       const ch = chart($('#ch-r'), {});
-      const desenha = (k) => {
-        const d0 = desde(k); const D = daily.filter(([d]) => !d0 || d >= d0); if (!D.length) return;
-        const c0 = D[0][1], f0 = cdi && cdi(D[0][0]);
-        const step = Math.max(1, Math.floor(D.length / 400)), P = D.filter((x, i) => i % step === 0 || i === D.length - 1);
-        ch.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, xAxis: { type: 'time' }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => x + '%' } },
+      const desenha = () => {
+        // toda a história, em % desde o início; a barra de períodos recomeça as duas linhas em 0 % no início do trecho
+        const D = daily; if (!D.length) return;
+        const c0 = D[0][1], f0 = cdi ? (D.map(([d]) => cdi(d)).find((x) => x) || null) : null, P = D;
+        const sCart = P.map(([d, c]) => [d, +((c / c0 - 1) * 100).toFixed(2)]);
+        const sCdi = f0 ? P.map(([d]) => { const f = cdi(d); return [d, f ? +((f / f0 - 1) * 100).toFixed(2) : null]; }) : null;
+        ch.getDom()._navCfg = { rebase: ['Carteira', 'CDI'], escala: 100, padrao: '1a' };
+        Nav.originais(ch, sCdi ? { Carteira: sCart, CDI: sCdi } : { Carteira: sCart });
+        ch.setOption({ legend: { bottom: 0, textStyle: { color: css('--muted') } }, grid: { left: 48, right: 12, top: 16, bottom: 46 }, xAxis: { type: 'time' }, yAxis: { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: (x) => x + '%' } },
           tooltip: { valueFormatter: (x) => (x == null ? '-' : x.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + ' %') },
-          series: [{ name: 'Carteira', type: 'line', showSymbol: false, data: P.map(([d, c]) => [d, +((c / c0 - 1) * 100).toFixed(2)]), itemStyle: { color: '#f5b342' }, areaStyle: { opacity: 0.1 } },
-            ...(f0 ? [{ name: 'CDI', type: 'line', showSymbol: false, data: P.map(([d]) => { const f = cdi(d); return [d, f ? +((f / f0 - 1) * 100).toFixed(2) : null]; }), itemStyle: { color: '#00b4d8' } }] : [])] }, TROCA);
+          series: [{ name: 'Carteira', type: 'line', showSymbol: false, data: sCart, itemStyle: { color: '#f5b342' }, areaStyle: { opacity: 0.1 } },
+            ...(sCdi ? [{ name: 'CDI', type: 'line', showSymbol: false, data: sCdi, itemStyle: { color: '#00b4d8' } }] : [])] }, TROCA);
       };
-      intervalo($('#int-r'), desenha, '12'); desenha('12');
+      desenha();
     };
     draw();
   }
@@ -430,7 +449,7 @@
     v.innerHTML = `<section class="resumo"><div class="big"><small>Patrimônio</small><b>${brl(t.val + t.caixa)}</b><span class="${cls(t.val - t.custo)}">${brl(t.val - t.custo)} (${pct(t.custo ? t.val / t.custo - 1 : null)}) sobre o aplicado</span>${t.caixa ? `<span>inclui caixa de ${brl(t.caixa)}</span>` : ''}</div>
         <div class="kv k3">${[6, 12, 24].map((n) => `<div><small>${n} meses</small><b class="${cls(cresc(n))}">${pct(cresc(n))}</b><span>crescimento</span></div>`).join('')}</div>
         <div class="kv"><div><small>Valor aplicado</small><b>${brl(t.custo)}</b><span>custo das posições</span></div><div><small>Ganho realizado</small><b class="${cls(SALES.reduce((a, x) => a + (x.gain || 0), 0))}">${brl(SALES.reduce((a, x) => a + (x.gain || 0), 0))}</b><span>em vendas, desde o início</span></div></div></section>
-      <section class="card"><h3>Evolução</h3><div class="int" id="vis-t"></div><div class="int" id="int-t"></div><div id="ch-t" class="ch"></div><p class="nota" id="nota-t"></p></section>
+      <section class="card"><h3>Evolução</h3><div class="int" id="vis-t"></div><div id="ch-t" class="ch" data-nav="1"></div><p class="nota" id="nota-t"></p></section>
       <section class="card"><h3>Composição</h3><div id="ch-c" class="ch ch-s"></div>
         ${topo.map(([c, x]) => `<a class="linha" href="#ativo/${encodeURIComponent(c)}"><div class="l1"><b>${esc(rot(c))}</b><span>${brl(x)}</span></div><div class="barra"><i style="width:${Math.max(1, (x / topo[0][1]) * 100)}%;background:${catColor(catOf(c))}"></i></div><div class="l2"><span>${E.CATS[catOf(c)] || catOf(c)}</span><span>${pct(t.val ? x / t.val : null)} da carteira</span></div></a>`).join('')}
         ${Object.keys(vh).length > 10 ? `<p class="nota">As 10 maiores posições de ${Object.keys(vh).length}.</p>` : ''}</section>
@@ -439,10 +458,12 @@
 
     // ---- evolução: total × aplicado, por categoria, ou variação mensal (aportes × mercado)
     const c = chart($('#ch-t'), {});
-    let vis = 'total', intv = '24';
+    let vis = 'total';
     const fmtK = (x) => (Math.abs(x) >= 1000 ? Math.round(x / 1000) + 'k' : x);
     const desenha = () => {
-      const d0 = desde(intv); const D = data.filter((m) => !d0 || m.ym >= d0.slice(0, 7));
+      // toda a história; o trecho visível vem da barra de períodos (padrão: 2 anos) e vale para as três visualizações
+      const D = data;
+      c.getDom()._navCfg = { datas: D.map((m) => m.ym + '-01'), padrao: '2a' };
       const X = { type: 'category', data: D.map((m) => m.ym.slice(5) + '/' + m.ym.slice(2, 4)) }, Y = { type: 'value', splitLine: { lineStyle: { color: css('--line') } }, axisLabel: { formatter: fmtK } };
       const base = { legend: { bottom: 0, textStyle: { color: css('--muted') } }, grid: { left: 44, right: 10, top: 16, bottom: 52 }, xAxis: X, yAxis: Y };
       let nota = '';
@@ -467,7 +488,6 @@
       $('#nota-t').textContent = nota; $('#nota-t').style.display = nota ? '' : 'none';
     };
     seg($('#vis-t'), [['total', 'Total × aplicado'], ['cat', 'Por categoria'], ['var', 'Variação']], vis, (k) => { vis = k; desenha(); });
-    intervalo($('#int-t'), (k) => { intv = k; desenha(); }, intv);
     desenha();
 
     // ---- composição por categoria (rosca)

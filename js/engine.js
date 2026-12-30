@@ -700,7 +700,9 @@
       if (!type || !classe.test(isin)) continue;
       const rate = num(d.rate), dataCom = iso(d.lastDatePrior);
       if (!(rate > 0) || !dataCom) continue;
-      out.push({ code, dataCom, pag: iso(d.paymentDate), type, rate, ref: d.relatedTo || '' });
+      // a B3 usa 31/12/9999 para pagamento ainda sem data: fica sem data (provisionado "a definir")
+      const pg = iso(d.paymentDate);
+      out.push({ code, dataCom, pag: pg && pg < '9000' ? pg : '', type, rate, ref: d.relatedTo || '' });
     }
     return out;
   };
