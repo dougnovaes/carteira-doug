@@ -259,6 +259,12 @@
     // o histórico mensal antigo do Yahoo às vezes começa com o mesmo preço repetido por anos (ex.: ITSA4, 2000 a 2005):
     // é preenchimento, não negociação; essa sequência inicial (6 ou mais meses iguais) sai do gráfico, como no computador
     { let n = 1; while (n < hist.length && hist[n][1] === hist[0][1]) n++; if (n >= 6 && n < hist.length) hist.splice(0, n); }
+    // sem histórico baixado (ativo recém-comprado): a linha de preço vem dos preços das operações e da cotação atual,
+    // como no computador, para o gráfico e a barra de períodos terem com o que trabalhar
+    if (!hist.length) {
+      for (const t of TX.filter((t) => t.code === code && ['C', 'V', 'SUB'].includes(t.type) && t.p > 0).sort((a, b) => (a.date < b.date ? -1 : 1))) if (!hist.length || hist[hist.length - 1][0] !== t.date) hist.push([t.date, t.p]);
+      const q = (S.quotes || {})[code]; if (q && q.price > 0) { const d = (q.date || E.today()).slice(0, 10); if (!hist.length || hist[hist.length - 1][0] < d) hist.push([d, q.price]); }
+    }
     const c = chart($('#ch-a'), {});
     const desenha = () => {
       const f = (a) => a;

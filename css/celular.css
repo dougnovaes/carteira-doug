@@ -111,3 +111,5 @@ a.kv { color: inherit; }
 .nav-datas input:focus { border-color: var(--accent); outline: none; }
 .ch[data-nav] { height: 340px; }
 #ch-a { height: 370px; }
+/* botão de período que não mudaria nada (período maior que os dados, ou sem dados) */
+.nav-botoes button:disabled { opacity: .35; pointer-events: none; }
