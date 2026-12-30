@@ -207,8 +207,14 @@
       + `<div class="nav-datas" title="Trecho visível — digite as datas e tecle Enter"><input class="nav-de" inputmode="numeric" maxlength="10" aria-label="Início do trecho"> → <input class="nav-ate" inputmode="numeric" maxlength="10" aria-label="Fim do trecho"></div>`;
     const inDe = barra.querySelector('.nav-de'), inAte = barra.querySelector('.nav-ate');
     let ultimo = null; // botão escolhido por último (ou o do trecho inicial)
+    // botões que não mudariam nada ficam desativados (como no Highcharts): o período passa do começo dos dados e daria o
+    // mesmo trecho de "Tudo", ou não há dados. Vale para todos os gráficos e os dois apps.
+    const desativa = (lim) => barra.querySelectorAll('button').forEach((b) => {
+      const k = b.dataset.k;
+      b.disabled = !lim.ini || lim.ini === lim.fim || (k !== 'tudo' && Nav.intervalo(k, lim)[0] <= lim.ini);
+    });
     const mostra = () => {
-      const lim = limites(chart, cfg); if (!lim.ini) return;
+      const lim = limites(chart, cfg); desativa(lim); if (!lim.ini) return;
       let [de, ate] = trechoAtual(chart, cfg); de = de || lim.ini; ate = ate || lim.fim;
       if (document.activeElement !== inDe) inDe.value = Nav.fmt(de);
       if (document.activeElement !== inAte) inAte.value = Nav.fmt(ate);
