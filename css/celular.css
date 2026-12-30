@@ -99,3 +99,15 @@ a.kv { color: inherit; }
 .ch.ch-s { height: 210px; }
 .kv em, .l2 em { font-style: normal; }
 #nota-t { padding: 0 14px; margin: 4px 0 10px; }
+
+/* Barra de períodos dos gráficos (js/navegador.js): botões que rolam na horizontal e, abaixo, o trecho visível */
+.nav-barra { display: flex; flex-direction: column; gap: 4px; padding: 6px 14px 0; }
+.nav-botoes { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+.nav-botoes::-webkit-scrollbar { display: none; }
+.nav-botoes button { flex: 0 0 auto; background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 8px; padding: 6px 10px; font-size: .85em; }
+.nav-botoes button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.nav-datas { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--accent); font-size: .85em; }
+.nav-datas input { width: 96px; border: 1px solid transparent; background: transparent; color: var(--accent); font: inherit; text-align: center; border-radius: 6px; padding: 3px 2px; }
+.nav-datas input:focus { border-color: var(--accent); outline: none; }
+.ch[data-nav] { height: 340px; }
+#ch-a { height: 370px; }
